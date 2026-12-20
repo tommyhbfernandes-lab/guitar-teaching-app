@@ -1,0 +1,441 @@
+import React, { useState } from 'react';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
+import { initializeApp } from 'firebase/app';
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword } from 'firebase/auth';
+import { getFirestore, doc, setDoc, getDoc, collection, addDoc, getDocs, deleteDoc, query, where, updateDoc } from 'firebase/firestore';
+import { firebaseConfig } from './firebase';
+
+// 1. Connect to Firebase
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+// Helper function to extract YouTube Video ID
+const getYouTubeId = (url) => {
+  const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
+  const match = url.match(regExp);
+  return (match && match[2].length === 11) ? match[2] : null;
+};
+
+// Reusable Styled Button Component
+const StyledButton = ({ title, onPress, color = '#4f46e5', textColor = '#ffffff', disabled = false }) => (
+  <TouchableOpacity 
+    onPress={onPress} 
+    disabled={disabled}
+    style={[styles.button, { backgroundColor: disabled ? '#94a3b8' : color }]}
+    activeOpacity={0.8}
+  >
+    <Text style={[styles.buttonText, { color: textColor }]}>{title}</Text>
+  </TouchableOpacity>
+);
+
+export default function App() {
+  const [view, setView] = useState('login'); 
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [role, setRole] = useState('student'); 
+  const [status, setStatus] = useState('');
+  const [currentUserId, setCurrentUserId] = useState('');
+
+  // Lesson Form States
+  const [lessonTitle, setLessonTitle] = useState('');
+  const [lessonDesc, setLessonDesc] = useState('');
+  const [lessonContent, setLessonContent] = useState('');
+  const [editingLessonId, setEditingLessonId] = useState(null); // NEW: Track which lesson is being edited
+
+  // Teacher States
+  const [myLessons, setMyLessons] = useState([]);
+  const [loadingMyLessons, setLoadingMyLessons] = useState(false);
+
+  // Student States
+  const [lessons, setLessons] = useState([]);
+  const [loadingLessons, setLoadingLessons] = useState(false);
+  const [completedLessonIds, setCompletedLessonIds] = useState([]);
+
+  const handleLogin = async () => {
+    setStatus('Logging in...');
+    try {
+      const userCredential = await signInWithEmailAndPassword(auth, email, password);
+      const user = userCredential.user;
+      setCurrentUserId(user.uid);
+
+      const docRef = doc(db, 'users', user.uid);
+      const docSnap = await getDoc(docRef);
+
+      if (docSnap.exists()) {
+        const userRole = docSnap.data().role;
+        setStatus('');
+        if (userRole === 'teacher') {
+          setView('teacher-dashboard');
+          loadMyLessons(user.uid); 
+        } else {
+          setView('student-dashboard');
+          loadLessons(); 
+          loadProgress(user.uid);
+        }
+      } else {
+        setStatus('Error: User role not found.');
+      }
+    } catch (error) {
+      setStatus('Invalid email or password.');
+    }
+  };
+
+  const handleRegister = async () => {
+    setStatus('Creating account...');
+    try {
+      const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+      const user = userCredential.user;
+
+      await setDoc(doc(db, 'users', user.uid), {
+        email: email,
+        role: role,
+        createdAt: new Date().toISOString()
+      });
+
+      setStatus('Account created! Please log in.');
+      setView('login'); 
+    } catch (error) {
+      setStatus('Error: ' + error.message);
+    }
+  };
+
+  // NEW: Function to start editing a lesson
+  const startEdit = (lesson) => {
+    setLessonTitle(lesson.title);
+    setLessonDesc(lesson.description);
+    setLessonContent(lesson.content);
+    setEditingLessonId(lesson.id);
+    window.scrollTo(0, 0); // Scroll to top so teacher sees the form
+  };
+
+  // NEW: Function to cancel editing
+  const cancelEdit = () => {
+    setLessonTitle('');
+    setLessonDesc('');
+    setLessonContent('');
+    setEditingLessonId(null);
+  };
+
+  // MODIFIED: Handles both Creating and Updating
+  const handleSaveLesson = async () => {
+    if (!lessonTitle || !lessonDesc) {
+      window.alert('Please enter a title and description.');
+      return;
+    }
+
+    setStatus('Saving...');
+    try {
+      if (editingLessonId) {
+        // UPDATE existing lesson
+        await updateDoc(doc(db, 'lessons', editingLessonId), {
+          title: lessonTitle,
+          description: lessonDesc,
+          content: lessonContent,
+          updatedAt: new Date().toISOString()
+        });
+        window.alert('Lesson updated successfully!');
+      } else {
+        // CREATE new lesson
+        await addDoc(collection(db, 'lessons'), {
+          title: lessonTitle,
+          description: lessonDesc,
+          content: lessonContent,
+          teacherId: auth.currentUser.uid,
+          createdAt: new Date().toISOString()
+        });
+        window.alert('Lesson published successfully!');
+      }
+
+      cancelEdit(); // Clear form and reset state
+      setStatus('');
+      loadMyLessons(auth.currentUser.uid); // Refresh list
+    } catch (error) {
+      setStatus('Error saving lesson.');
+    }
+  };
+
+  const loadMyLessons = async (teacherId) => {
+    setLoadingMyLessons(true);
+    try {
+      const q = query(collection(db, 'lessons'), where('teacherId', '==', teacherId));
+      const querySnapshot = await getDocs(q);
+      const lessonsList = [];
+      querySnapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
+      setMyLessons(lessonsList);
+    } catch (error) {
+      console.error("Error fetching my lessons: ", error);
+    } finally {
+      setLoadingMyLessons(false);
+    }
+  };
+
+  const handleDeleteLesson = async (lessonId) => {
+    // If deleting the lesson currently being edited, cancel the edit first
+    if (editingLessonId === lessonId) cancelEdit();
+    
+    const isConfirmed = window.confirm("Are you sure you want to delete this lesson?");
+    if (isConfirmed) {
+      try {
+        await deleteDoc(doc(db, 'lessons', lessonId));
+        loadMyLessons(auth.currentUser.uid); 
+      } catch (error) {
+        window.alert('Error deleting lesson.');
+      }
+    }
+  };
+
+  const loadLessons = async () => {
+    setLoadingLessons(true);
+    try {
+      const querySnapshot = await getDocs(collection(db, 'lessons'));
+      const lessonsList = [];
+      querySnapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
+      setLessons(lessonsList);
+    } catch (error) {
+      console.error("Error fetching lessons: ", error);
+    } finally {
+      setLoadingLessons(false);
+    }
+  };
+
+  const loadProgress = async (userId) => {
+    try {
+      const q = query(collection(db, 'progress'), where('userId', '==', userId));
+      const querySnapshot = await getDocs(q);
+      const completedIds = [];
+      querySnapshot.forEach((doc) => completedIds.push(doc.data().lessonId));
+      setCompletedLessonIds(completedIds);
+    } catch (error) {
+      console.error("Error fetching progress: ", error);
+    }
+  };
+
+  const toggleComplete = async (lessonId) => {
+    const isCompleted = completedLessonIds.includes(lessonId);
+    const progressId = `${currentUserId}_${lessonId}`;
+
+    try {
+      if (isCompleted) {
+        await deleteDoc(doc(db, 'progress', progressId));
+        setCompletedLessonIds(prev => prev.filter(id => id !== lessonId));
+      } else {
+        await setDoc(doc(db, 'progress', progressId), {
+          userId: currentUserId,
+          lessonId: lessonId,
+          completed: true,
+          completedAt: new Date().toISOString()
+        });
+        setCompletedLessonIds(prev => [...prev, lessonId]);
+      }
+    } catch (error) {
+      window.alert('Error updating progress.');
+    }
+  };
+
+  const handleLogout = () => {
+    cancelEdit(); // Clear any editing state on logout
+    setView('login'); 
+    setStatus(''); 
+    setEmail(''); 
+    setPassword(''); 
+    setMyLessons([]); 
+    setLessons([]);
+    setCompletedLessonIds([]);
+    setCurrentUserId('');
+  };
+
+  // --- LOGIN SCREEN ---
+  if (view === 'login') {
+    return (
+      <ScrollView style={styles.screen} contentContainerStyle={styles.centerContent}>
+        <View style={styles.card}>
+          <Text style={styles.headerTitle}>Guitar Master</Text>
+          <Text style={styles.headerSubtitle}>Sign in to continue your journey</Text>
+          <TextInput style={styles.input} placeholder="Email Address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
+          <TextInput style={styles.input} placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry />
+          {status ? <Text style={styles.errorText}>{status}</Text> : null}
+          <StyledButton title="Log In" onPress={handleLogin} />
+          <TouchableOpacity onPress={() => { setView('register'); setStatus(''); }} style={styles.linkContainer}>
+            <Text style={styles.linkText}>Need an account? Register here</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  // --- REGISTER SCREEN ---
+  if (view === 'register') {
+    return (
+      <ScrollView style={styles.screen} contentContainerStyle={styles.centerContent}>
+        <View style={styles.card}>
+          <Text style={styles.headerTitle}>Create Account</Text>
+          <Text style={styles.headerSubtitle}>Join the guitar community</Text>
+          <TextInput style={styles.input} placeholder="Email Address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
+          <TextInput style={styles.input} placeholder="Password (min 6 chars)" value={password} onChangeText={setPassword} secureTextEntry />
+          <Text style={styles.label}>I am a:</Text>
+          <View style={styles.roleContainer}>
+            <TouchableOpacity style={[styles.roleButton, role === 'student' && styles.roleButtonActive]} onPress={() => setRole('student')} activeOpacity={0.8}>
+              <Text style={[styles.roleText, role === 'student' && styles.roleTextActive]}>Student</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.roleButton, role === 'teacher' && styles.roleButtonActive]} onPress={() => setRole('teacher')} activeOpacity={0.8}>
+              <Text style={[styles.roleText, role === 'teacher' && styles.roleTextActive]}>Teacher</Text>
+            </TouchableOpacity>
+          </View>
+          {status ? <Text style={styles.statusText}>{status}</Text> : null}
+          <StyledButton title="Create Account" onPress={handleRegister} color="#10b981" />
+          <TouchableOpacity onPress={() => { setView('login'); setStatus(''); }} style={styles.linkContainer}>
+            <Text style={styles.linkText}>Have an account? Log in here</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
+
+  // --- TEACHER DASHBOARD ---
+  if (view === 'teacher-dashboard') {
+    return (
+      <ScrollView style={styles.screen}>
+        <View style={styles.dashboardHeader}>
+          <Text style={styles.dashboardTitle}>Teacher Dashboard</Text>
+          <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
+        </View>
+
+        <View style={styles.card}>
+          {/* Dynamic Title based on editing state */}
+          <Text style={styles.sectionTitle}>{editingLessonId ? 'Edit Lesson' : 'Create New Lesson'}</Text>
+          
+          <TextInput style={styles.input} placeholder="Lesson Title" value={lessonTitle} onChangeText={setLessonTitle} />
+          <TextInput style={styles.input} placeholder="Short Description" value={lessonDesc} onChangeText={setLessonDesc} />
+          <TextInput style={[styles.input, { height: 80 }]} placeholder="Paste YouTube Link here" value={lessonContent} onChangeText={setLessonContent} multiline />
+          
+          {status ? <Text style={styles.statusText}>{status}</Text> : null}
+          
+          <StyledButton 
+            title={editingLessonId ? 'Update Lesson' : 'Publish Lesson'} 
+            onPress={handleSaveLesson} 
+            color={editingLessonId ? '#f59e0b' : '#10b981'} // Orange if editing, Green if creating
+          />
+
+          {/* Show Cancel button only when editing */}
+          {editingLessonId ? (
+            <TouchableOpacity onPress={cancelEdit} style={{ marginTop: 15, alignItems: 'center' }}>
+              <Text style={{ color: '#64748b', fontSize: 14, fontWeight: '600' }}>Cancel Editing</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+
+        <Text style={styles.sectionTitleOutside}>My Published Lessons</Text>
+        
+        {loadingMyLessons ? (
+          <ActivityIndicator size="large" color="#4f46e5" style={{ marginTop: 20 }} />
+        ) : (
+          myLessons.map((lesson) => (
+            <View key={lesson.id} style={styles.lessonCard}>
+              <Text style={styles.lessonTitle}>{lesson.title}</Text>
+              <Text style={styles.lessonDesc}>{lesson.description}</Text>
+              
+              {/* Two buttons side-by-side */}
+              <View style={styles.actionRow}>
+                <View style={{ flex: 1, marginRight: 10 }}>
+                  <StyledButton title="Edit" onPress={() => startEdit(lesson)} color="#f59e0b" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <StyledButton title="Delete" onPress={() => handleDeleteLesson(lesson.id)} color="#ef4444" />
+                </View>
+              </View>
+            </View>
+          ))
+        )}
+        
+        {myLessons.length === 0 && !loadingMyLessons ? (
+          <Text style={styles.emptyText}>You haven't published any lessons yet.</Text>
+        ) : null}
+      </ScrollView>
+    );
+  }
+
+  // --- STUDENT DASHBOARD ---
+  return (
+    <ScrollView style={styles.screen}>
+      <View style={styles.dashboardHeader}>
+        <Text style={styles.dashboardTitle}>Student Dashboard</Text>
+        <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
+      </View>
+
+      <Text style={styles.sectionTitleOutside}>Available Lessons</Text>
+      
+      {loadingLessons ? (
+        <ActivityIndicator size="large" color="#4f46e5" style={{ marginTop: 20 }} />
+      ) : (
+        lessons.map((lesson) => {
+          const videoId = getYouTubeId(lesson.content);
+          const isCompleted = completedLessonIds.includes(lesson.id);
+          
+          return (
+            <View key={lesson.id} style={styles.lessonCard}>
+              <Text style={styles.lessonTitle}>{lesson.title}</Text>
+              <Text style={styles.lessonDesc}>{lesson.description}</Text>
+              
+              {videoId ? (
+                <iframe
+                  width="100%"
+                  height="220"
+                  src={`https://www.youtube.com/embed/${videoId}`}
+                  title={lesson.title}
+                  frameBorder="0"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                  style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }}
+                />
+              ) : (
+                <Text style={styles.lessonContent}>Content: {lesson.content}</Text>
+              )}
+
+              <StyledButton 
+                title={isCompleted ? "Completed ✓" : "Mark as Complete"} 
+                onPress={() => toggleComplete(lesson.id)} 
+                color={isCompleted ? "#10b981" : "#4f46e5"} 
+              />
+            </View>
+          );
+        })
+      )}
+
+      {lessons.length === 0 && !loadingLessons ? (
+        <Text style={styles.emptyText}>No lessons available yet.</Text>
+      ) : null}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: '#f8fafc' },
+  centerContent: { flexGrow: 1, justifyContent: 'center', padding: 20 },
+  dashboardHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 20, paddingTop: 50, backgroundColor: '#fff', borderBottomWidth: 1, borderBottomColor: '#e2e8f0' },
+  dashboardTitle: { fontSize: 22, fontWeight: 'bold', color: '#0f172a' },
+  card: { width: '100%', maxWidth: 500, alignSelf: 'center', backgroundColor: '#ffffff', borderRadius: 16, padding: 30, marginBottom: 20, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.05, shadowRadius: 10, elevation: 3, borderWidth: 1, borderColor: '#f1f5f9' },
+  lessonCard: { width: '100%', maxWidth: 600, alignSelf: 'center', backgroundColor: '#ffffff', borderRadius: 16, padding: 24, marginBottom: 20, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.05, shadowRadius: 8, elevation: 2, borderWidth: 1, borderColor: '#f1f5f9' },
+  headerTitle: { fontSize: 28, fontWeight: '800', textAlign: 'center', marginBottom: 8, color: '#0f172a' },
+  headerSubtitle: { fontSize: 16, textAlign: 'center', marginBottom: 30, color: '#64748b' },
+  sectionTitle: { fontSize: 20, fontWeight: 'bold', marginBottom: 20, color: '#0f172a' },
+  sectionTitleOutside: { fontSize: 20, fontWeight: 'bold', marginHorizontal: 20, marginTop: 30, marginBottom: 15, color: '#0f172a' },
+  lessonTitle: { fontSize: 20, fontWeight: 'bold', marginBottom: 8, color: '#0f172a' },
+  lessonDesc: { fontSize: 15, marginBottom: 10, color: '#475569', lineHeight: 22 },
+  lessonContent: { fontSize: 14, color: '#64748b', fontStyle: 'italic', marginTop: 10 },
+  label: { fontSize: 14, fontWeight: 'bold', marginBottom: 12, color: '#475569', textTransform: 'uppercase', letterSpacing: 0.5 },
+  statusText: { marginTop: 15, fontSize: 14, color: '#64748b', textAlign: 'center' },
+  errorText: { marginTop: 10, fontSize: 14, color: '#ef4444', textAlign: 'center', marginBottom: 10 },
+  emptyText: { textAlign: 'center', color: '#94a3b8', fontSize: 16, marginTop: 40 },
+  input: { width: '100%', height: 52, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, paddingHorizontal: 16, marginBottom: 16, fontSize: 16, color: '#0f172a' },
+  button: { width: '100%', height: 52, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginTop: 10, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 2 },
+  buttonText: { fontSize: 16, fontWeight: 'bold', color: '#ffffff' },
+  roleContainer: { flexDirection: 'row', width: '100%', justifyContent: 'space-between', marginBottom: 24 },
+  roleButton: { flex: 1, paddingVertical: 14, borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, alignItems: 'center', marginHorizontal: 6, backgroundColor: '#f8fafc' },
+  roleButtonActive: { backgroundColor: '#4f46e5', borderColor: '#4f46e5', shadowColor: '#4f46e5', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.2, shadowRadius: 4, elevation: 4 },
+  roleText: { fontSize: 16, fontWeight: '600', color: '#64748b' },
+  roleTextActive: { color: '#ffffff' },
+  linkContainer: { marginTop: 24, alignItems: 'center' },
+  linkText: { color: '#4f46e5', fontSize: 15, fontWeight: '600' },
+  actionRow: { flexDirection: 'row', marginTop: 15 }, // NEW: For side-by-side buttons
+});
