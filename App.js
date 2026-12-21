@@ -11,7 +11,6 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 
 // --- CLOUDINARY CONFIGURATION ---
-// REPLACE THESE TWO LINES WITH YOUR ACTUAL CLOUDINARY DETAILS!
 const CLOUD_NAME = 'sahu1fsb'; 
 const UPLOAD_PRESET = 'guitar_app_unsigned'; 
 // --------------------------------
@@ -128,27 +127,22 @@ export default function App() {
     setSelectedFile(null);
   };
 
-  // NEW: Cloudinary Upload Function
+  // FIXED: Cloudinary Upload Function (No duplicates!)
   const uploadToCloudinary = async (file) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('upload_preset', UPLOAD_PRESET);
-      const uploadToCloudinary = async (file) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('upload_preset', UPLOAD_PRESET);
-    formData.append('resource_type', 'auto'); // <--- ADD THIS MAGIC LINE!
+    formData.append('resource_type', 'auto');
 
     const uploadUrl = `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/auto/upload`;
-
-   const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/auto/upload`, {      method: 'POST',
+    const res = await fetch(uploadUrl, {
+      method: 'POST',
       body: formData,
     });
     const data = await res.json();
-    return data.secure_url; // This is the permanent link to your file
+    return data.secure_url;
   };
 
-  // MODIFIED: Handles Creating, Updating, AND File Uploading
   const handleSaveLesson = async () => {
     if (!lessonTitle || !lessonDesc) {
       window.alert('Please enter a title and description.');
@@ -162,13 +156,11 @@ export default function App() {
       let fileUrl = null;
       let fileType = null;
 
-      // 1. Upload file to Cloudinary if one is selected
       if (selectedFile) {
         fileUrl = await uploadToCloudinary(selectedFile);
         fileType = selectedFile.type;
       }
 
-      // 2. Save data to Firestore
       const lessonData = {
         title: lessonTitle,
         description: lessonDesc,
@@ -372,7 +364,6 @@ export default function App() {
           <TextInput style={styles.input} placeholder="Short Description" value={lessonDesc} onChangeText={setLessonDesc} />
           <TextInput style={[styles.input, { height: 60 }]} placeholder="Paste YouTube Link here (Optional)" value={lessonContent} onChangeText={setLessonContent} multiline />
           
-          {/* File Upload Input */}
           <Text style={styles.label}>Or Upload a File (Image/PDF):</Text>
           <input 
             type="file" 
@@ -385,7 +376,7 @@ export default function App() {
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
           
           <StyledButton 
-            title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'PUBLISH LESSON V5')} 
+            title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'Publish Lesson')} 
             onPress={handleSaveLesson} 
             color={editingLessonId ? '#f59e0b' : '#10b981'} 
             disabled={uploading}
@@ -442,29 +433,24 @@ export default function App() {
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
               
-              {/* 1. YouTube Video */}
               {videoId ? (
                 <iframe width="100%" height="220" src={`https://www.youtube.com/embed/${videoId}`} title={lesson.title} frameBorder="0" allowFullScreen style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
               ) : null}
 
-              {/* 2. Uploaded Image */}
               {lesson.fileType && lesson.fileType.startsWith('image/') ? (
                 <img src={lesson.fileUrl} alt={lesson.title} style={{ width: '100%', borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
               ) : null}
 
-              {/* 3. Uploaded PDF */}
               {lesson.fileType === 'application/pdf' ? (
                 <iframe src={lesson.fileUrl} title={lesson.title} style={{ width: '100%', height: 400, borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
               ) : null}
 
-              {/* Fallback Text */}
               {!videoId && !lesson.fileUrl && lesson.content ? (
                 <Text style={styles.lessonContent}>Content: {lesson.content}</Text>
               ) : null}
 
               <StyledButton title={isCompleted ? "Completed ✓" : "Mark as Complete"} onPress={() => toggleComplete(lesson.id)} color={isCompleted ? "#10b981" : "#4f46e5"} />
 
-              {/* Comments Section */}
               <View style={styles.commentsContainer}>
                 <Text style={styles.commentsHeader}>Discussion ({lessonComments.length})</Text>
                 {lessonComments.map((comment) => (
@@ -530,6 +516,6 @@ const styles = StyleSheet.create({
   commentInput: { flex: 1, height: 44, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8, paddingHorizontal: 12, fontSize: 14, marginRight: 10 },
   smallPostButton: { backgroundColor: '#4f46e5', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, justifyContent: 'center', alignItems: 'center', marginLeft: 10 },
   smallPostButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
-  fileInput: { width: '100%', marginBottom: 15, padding: 10, backgroundColor: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0' }, 
-  fileName: { fontSize: 12, color: '#4f46e5', marginBottom: 15, fontWeight: '600' }, 
+  fileInput: { width: '100%', marginBottom: 15, padding: 10, backgroundColor: '#f8fafc', borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0' },
+  fileName: { fontSize: 12, color: '#4f46e5', marginBottom: 15, fontWeight: '600' }
 });
