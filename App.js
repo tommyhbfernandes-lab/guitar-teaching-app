@@ -250,7 +250,7 @@ export default function App() {
     return (
       <ScrollView style={styles.screen} contentContainerStyle={styles.centerContent}>
         <View style={styles.card}>
-          <Text style={styles.headerTitle}>Guitar Master</Text>
+          <Text style={styles.headerTitle}>Guitar Master V2</Text>
           <Text style={styles.headerSubtitle}>Sign in to continue your journey</Text>
           <TextInput style={styles.input} placeholder="Email Address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
           <TextInput style={styles.input} placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry />
