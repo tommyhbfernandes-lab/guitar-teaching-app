@@ -41,7 +41,7 @@ export default function App() {
   const [lessonTitle, setLessonTitle] = useState('');
   const [lessonDesc, setLessonDesc] = useState('');
   const [lessonContent, setLessonContent] = useState('');
-  const [editingLessonId, setEditingLessonId] = useState(null); // NEW: Track which lesson is being edited
+  const [editingLessonId, setEditingLessonId] = useState(null);
 
   // Teacher States
   const [myLessons, setMyLessons] = useState([]);
@@ -51,6 +51,10 @@ export default function App() {
   const [lessons, setLessons] = useState([]);
   const [loadingLessons, setLoadingLessons] = useState(false);
   const [completedLessonIds, setCompletedLessonIds] = useState([]);
+
+  // Comment States
+  const [comments, setComments] = useState([]);
+  const [commentInputs, setCommentInputs] = useState({}); 
 
   const handleLogin = async () => {
     setStatus('Logging in...');
@@ -72,6 +76,7 @@ export default function App() {
           setView('student-dashboard');
           loadLessons(); 
           loadProgress(user.uid);
+          loadComments(); 
         }
       } else {
         setStatus('Error: User role not found.');
@@ -100,16 +105,14 @@ export default function App() {
     }
   };
 
-  // NEW: Function to start editing a lesson
   const startEdit = (lesson) => {
     setLessonTitle(lesson.title);
     setLessonDesc(lesson.description);
     setLessonContent(lesson.content);
     setEditingLessonId(lesson.id);
-    window.scrollTo(0, 0); // Scroll to top so teacher sees the form
+    window.scrollTo(0, 0);
   };
 
-  // NEW: Function to cancel editing
   const cancelEdit = () => {
     setLessonTitle('');
     setLessonDesc('');
@@ -117,7 +120,6 @@ export default function App() {
     setEditingLessonId(null);
   };
 
-  // MODIFIED: Handles both Creating and Updating
   const handleSaveLesson = async () => {
     if (!lessonTitle || !lessonDesc) {
       window.alert('Please enter a title and description.');
@@ -127,7 +129,6 @@ export default function App() {
     setStatus('Saving...');
     try {
       if (editingLessonId) {
-        // UPDATE existing lesson
         await updateDoc(doc(db, 'lessons', editingLessonId), {
           title: lessonTitle,
           description: lessonDesc,
@@ -136,7 +137,6 @@ export default function App() {
         });
         window.alert('Lesson updated successfully!');
       } else {
-        // CREATE new lesson
         await addDoc(collection(db, 'lessons'), {
           title: lessonTitle,
           description: lessonDesc,
@@ -147,11 +147,11 @@ export default function App() {
         window.alert('Lesson published successfully!');
       }
 
-      cancelEdit(); // Clear form and reset state
+      cancelEdit();
       setStatus('');
-      loadMyLessons(auth.currentUser.uid); // Refresh list
+      loadMyLessons(auth.currentUser.uid);
     } catch (error) {
-      setStatus('Error saving lesson.');
+      setStatus('Error saving lesson: ' + error.message);
     }
   };
 
@@ -171,7 +171,6 @@ export default function App() {
   };
 
   const handleDeleteLesson = async (lessonId) => {
-    // If deleting the lesson currently being edited, cancel the edit first
     if (editingLessonId === lessonId) cancelEdit();
     
     const isConfirmed = window.confirm("Are you sure you want to delete this lesson?");
@@ -180,7 +179,7 @@ export default function App() {
         await deleteDoc(doc(db, 'lessons', lessonId));
         loadMyLessons(auth.currentUser.uid); 
       } catch (error) {
-        window.alert('Error deleting lesson.');
+        window.alert('Error deleting lesson: ' + error.message);
       }
     }
   };
@@ -229,12 +228,50 @@ export default function App() {
         setCompletedLessonIds(prev => [...prev, lessonId]);
       }
     } catch (error) {
-      window.alert('Error updating progress.');
+      window.alert('Error updating progress: ' + error.message);
+    }
+  };
+
+  // --- FIXED: Load Comments (Sorted in app, not database) ---
+  const loadComments = async () => {
+    try {
+      const q = query(collection(db, 'comments'));
+      const querySnapshot = await getDocs(q);
+      const commentsList = [];
+      querySnapshot.forEach((doc) => commentsList.push({ id: doc.id, ...doc.data() }));
+      
+      // Sort newest first right here in the app
+      commentsList.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      
+      setComments(commentsList);
+    } catch (error) {
+      console.error("Error fetching comments: ", error);
+    }
+  };
+
+  // --- Post a Comment ---
+  const postComment = async (lessonId) => {
+    const text = commentInputs[lessonId];
+    if (!text || text.trim() === '') return;
+
+    try {
+      await addDoc(collection(db, 'comments'), {
+        lessonId: lessonId,
+        userId: currentUserId,
+        userEmail: email,
+        text: text,
+        createdAt: new Date().toISOString()
+      });
+      
+      setCommentInputs(prev => ({ ...prev, [lessonId]: '' }));
+      loadComments();
+    } catch (error) {
+      window.alert('Error posting comment: ' + error.message);
     }
   };
 
   const handleLogout = () => {
-    cancelEdit(); // Clear any editing state on logout
+    cancelEdit();
     setView('login'); 
     setStatus(''); 
     setEmail(''); 
@@ -242,6 +279,7 @@ export default function App() {
     setMyLessons([]); 
     setLessons([]);
     setCompletedLessonIds([]);
+    setComments([]);
     setCurrentUserId('');
   };
 
@@ -302,22 +340,12 @@ export default function App() {
         </View>
 
         <View style={styles.card}>
-          {/* Dynamic Title based on editing state */}
           <Text style={styles.sectionTitle}>{editingLessonId ? 'Edit Lesson' : 'Create New Lesson'}</Text>
-          
           <TextInput style={styles.input} placeholder="Lesson Title" value={lessonTitle} onChangeText={setLessonTitle} />
           <TextInput style={styles.input} placeholder="Short Description" value={lessonDesc} onChangeText={setLessonDesc} />
           <TextInput style={[styles.input, { height: 80 }]} placeholder="Paste YouTube Link here" value={lessonContent} onChangeText={setLessonContent} multiline />
-          
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
-          
-          <StyledButton 
-            title={editingLessonId ? 'Update Lesson' : 'Publish Lesson'} 
-            onPress={handleSaveLesson} 
-            color={editingLessonId ? '#f59e0b' : '#10b981'} // Orange if editing, Green if creating
-          />
-
-          {/* Show Cancel button only when editing */}
+          <StyledButton title={editingLessonId ? 'Update Lesson' : 'Publish Lesson'} onPress={handleSaveLesson} color={editingLessonId ? '#f59e0b' : '#10b981'} />
           {editingLessonId ? (
             <TouchableOpacity onPress={cancelEdit} style={{ marginTop: 15, alignItems: 'center' }}>
               <Text style={{ color: '#64748b', fontSize: 14, fontWeight: '600' }}>Cancel Editing</Text>
@@ -326,7 +354,6 @@ export default function App() {
         </View>
 
         <Text style={styles.sectionTitleOutside}>My Published Lessons</Text>
-        
         {loadingMyLessons ? (
           <ActivityIndicator size="large" color="#4f46e5" style={{ marginTop: 20 }} />
         ) : (
@@ -334,8 +361,6 @@ export default function App() {
             <View key={lesson.id} style={styles.lessonCard}>
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
-              
-              {/* Two buttons side-by-side */}
               <View style={styles.actionRow}>
                 <View style={{ flex: 1, marginRight: 10 }}>
                   <StyledButton title="Edit" onPress={() => startEdit(lesson)} color="#f59e0b" />
@@ -347,7 +372,6 @@ export default function App() {
             </View>
           ))
         )}
-        
         {myLessons.length === 0 && !loadingMyLessons ? (
           <Text style={styles.emptyText}>You haven't published any lessons yet.</Text>
         ) : null}
@@ -371,6 +395,7 @@ export default function App() {
         lessons.map((lesson) => {
           const videoId = getYouTubeId(lesson.content);
           const isCompleted = completedLessonIds.includes(lesson.id);
+          const lessonComments = comments.filter(c => c.lessonId === lesson.id);
           
           return (
             <View key={lesson.id} style={styles.lessonCard}>
@@ -397,6 +422,32 @@ export default function App() {
                 onPress={() => toggleComplete(lesson.id)} 
                 color={isCompleted ? "#10b981" : "#4f46e5"} 
               />
+
+              {/* Comments Section */}
+              <View style={styles.commentsContainer}>
+                <Text style={styles.commentsHeader}>Discussion ({lessonComments.length})</Text>
+                
+                {lessonComments.map((comment) => (
+                  <View key={comment.id} style={styles.commentItem}>
+                    <Text style={styles.commentUser}>{comment.userEmail.split('@')[0]}</Text>
+                    <Text style={styles.commentText}>{comment.text}</Text>
+                  </View>
+                ))}
+
+                <View style={styles.commentInputRow}>
+                  <TextInput 
+                    style={styles.commentInput}
+                    placeholder="Write a comment..."
+                    value={commentInputs[lesson.id] || ''}
+                    onChangeText={(text) => setCommentInputs(prev => ({ ...prev, [lesson.id]: text }))}
+                  />
+                  <StyledButton 
+                    title="Post" 
+                    onPress={() => postComment(lesson.id)} 
+                    color="#4f46e5" 
+                  />
+                </View>
+              </View>
             </View>
           );
         })
@@ -437,5 +488,14 @@ const styles = StyleSheet.create({
   roleTextActive: { color: '#ffffff' },
   linkContainer: { marginTop: 24, alignItems: 'center' },
   linkText: { color: '#4f46e5', fontSize: 15, fontWeight: '600' },
-  actionRow: { flexDirection: 'row', marginTop: 15 }, // NEW: For side-by-side buttons
+  actionRow: { flexDirection: 'row', marginTop: 15 },
+  
+  // Comment Styles
+  commentsContainer: { marginTop: 25, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 20 },
+  commentsHeader: { fontSize: 16, fontWeight: 'bold', color: '#0f172a', marginBottom: 15 },
+  commentItem: { backgroundColor: '#f8fafc', padding: 12, borderRadius: 8, marginBottom: 10, borderWidth: 1, borderColor: '#f1f5f9' },
+  commentUser: { fontSize: 12, fontWeight: 'bold', color: '#4f46e5', marginBottom: 4, textTransform: 'capitalize' },
+  commentText: { fontSize: 14, color: '#334155', lineHeight: 20 },
+  commentInputRow: { flexDirection: 'row', marginTop: 10, alignItems: 'center' },
+  commentInput: { flex: 1, height: 44, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8, paddingHorizontal: 12, fontSize: 14, marginRight: 10 },
 });
