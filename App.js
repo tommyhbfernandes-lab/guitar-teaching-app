@@ -10,6 +10,12 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
+// --- CLOUDINARY CONFIGURATION ---
+// REPLACE THESE TWO LINES WITH YOUR ACTUAL CLOUDINARY DETAILS!
+const CLOUD_NAME = 'sahu1fsb'; 
+const UPLOAD_PRESET = 'guitar_app_unsigned'; 
+// --------------------------------
+
 // Helper function to extract YouTube Video ID
 const getYouTubeId = (url) => {
   const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
@@ -42,6 +48,8 @@ export default function App() {
   const [lessonDesc, setLessonDesc] = useState('');
   const [lessonContent, setLessonContent] = useState('');
   const [editingLessonId, setEditingLessonId] = useState(null);
+  const [selectedFile, setSelectedFile] = useState(null); 
+  const [uploading, setUploading] = useState(false); 
 
   // Teacher States
   const [myLessons, setMyLessons] = useState([]);
@@ -51,8 +59,6 @@ export default function App() {
   const [lessons, setLessons] = useState([]);
   const [loadingLessons, setLoadingLessons] = useState(false);
   const [completedLessonIds, setCompletedLessonIds] = useState([]);
-
-  // Comment States
   const [comments, setComments] = useState([]);
   const [commentInputs, setCommentInputs] = useState({}); 
 
@@ -110,6 +116,7 @@ export default function App() {
     setLessonDesc(lesson.description);
     setLessonContent(lesson.content);
     setEditingLessonId(lesson.id);
+    setSelectedFile(null); 
     window.scrollTo(0, 0);
   };
 
@@ -118,32 +125,60 @@ export default function App() {
     setLessonDesc('');
     setLessonContent('');
     setEditingLessonId(null);
+    setSelectedFile(null);
   };
 
+  // NEW: Cloudinary Upload Function
+  const uploadToCloudinary = async (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('upload_preset', UPLOAD_PRESET);
+
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+    const data = await res.json();
+    return data.secure_url; // This is the permanent link to your file
+  };
+
+  // MODIFIED: Handles Creating, Updating, AND File Uploading
   const handleSaveLesson = async () => {
     if (!lessonTitle || !lessonDesc) {
       window.alert('Please enter a title and description.');
       return;
     }
 
+    setUploading(true);
     setStatus('Saving...');
+
     try {
+      let fileUrl = null;
+      let fileType = null;
+
+      // 1. Upload file to Cloudinary if one is selected
+      if (selectedFile) {
+        fileUrl = await uploadToCloudinary(selectedFile);
+        fileType = selectedFile.type;
+      }
+
+      // 2. Save data to Firestore
+      const lessonData = {
+        title: lessonTitle,
+        description: lessonDesc,
+        content: lessonContent, 
+        fileUrl: fileUrl,       
+        fileType: fileType,     
+        updatedAt: new Date().toISOString()
+      };
+
       if (editingLessonId) {
-        await updateDoc(doc(db, 'lessons', editingLessonId), {
-          title: lessonTitle,
-          description: lessonDesc,
-          content: lessonContent,
-          updatedAt: new Date().toISOString()
-        });
+        await updateDoc(doc(db, 'lessons', editingLessonId), lessonData);
         window.alert('Lesson updated successfully!');
       } else {
-        await addDoc(collection(db, 'lessons'), {
-          title: lessonTitle,
-          description: lessonDesc,
-          content: lessonContent,
-          teacherId: auth.currentUser.uid,
-          createdAt: new Date().toISOString()
-        });
+        lessonData.teacherId = auth.currentUser.uid;
+        lessonData.createdAt = new Date().toISOString();
+        await addDoc(collection(db, 'lessons'), lessonData);
         window.alert('Lesson published successfully!');
       }
 
@@ -152,6 +187,8 @@ export default function App() {
       loadMyLessons(auth.currentUser.uid);
     } catch (error) {
       setStatus('Error saving lesson: ' + error.message);
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -172,14 +209,13 @@ export default function App() {
 
   const handleDeleteLesson = async (lessonId) => {
     if (editingLessonId === lessonId) cancelEdit();
-    
     const isConfirmed = window.confirm("Are you sure you want to delete this lesson?");
     if (isConfirmed) {
       try {
         await deleteDoc(doc(db, 'lessons', lessonId));
         loadMyLessons(auth.currentUser.uid); 
       } catch (error) {
-        window.alert('Error deleting lesson: ' + error.message);
+        window.alert('Error deleting lesson.');
       }
     }
   };
@@ -213,60 +249,45 @@ export default function App() {
   const toggleComplete = async (lessonId) => {
     const isCompleted = completedLessonIds.includes(lessonId);
     const progressId = `${currentUserId}_${lessonId}`;
-
     try {
       if (isCompleted) {
         await deleteDoc(doc(db, 'progress', progressId));
         setCompletedLessonIds(prev => prev.filter(id => id !== lessonId));
       } else {
         await setDoc(doc(db, 'progress', progressId), {
-          userId: currentUserId,
-          lessonId: lessonId,
-          completed: true,
-          completedAt: new Date().toISOString()
+          userId: currentUserId, lessonId: lessonId, completed: true, completedAt: new Date().toISOString()
         });
         setCompletedLessonIds(prev => [...prev, lessonId]);
       }
     } catch (error) {
-      window.alert('Error updating progress: ' + error.message);
+      window.alert('Error updating progress.');
     }
   };
 
-  // --- FIXED: Load Comments (Sorted in app, not database) ---
   const loadComments = async () => {
     try {
       const q = query(collection(db, 'comments'));
       const querySnapshot = await getDocs(q);
       const commentsList = [];
       querySnapshot.forEach((doc) => commentsList.push({ id: doc.id, ...doc.data() }));
-      
-      // Sort newest first right here in the app
       commentsList.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-      
       setComments(commentsList);
     } catch (error) {
       console.error("Error fetching comments: ", error);
     }
   };
 
-  // --- Post a Comment ---
   const postComment = async (lessonId) => {
     const text = commentInputs[lessonId];
     if (!text || text.trim() === '') return;
-
     try {
       await addDoc(collection(db, 'comments'), {
-        lessonId: lessonId,
-        userId: currentUserId,
-        userEmail: email,
-        text: text,
-        createdAt: new Date().toISOString()
+        lessonId: lessonId, userId: currentUserId, userEmail: email, text: text, createdAt: new Date().toISOString()
       });
-      
       setCommentInputs(prev => ({ ...prev, [lessonId]: '' }));
       loadComments();
     } catch (error) {
-      window.alert('Error posting comment: ' + error.message);
+      window.alert('Error posting comment.');
     }
   };
 
@@ -288,7 +309,7 @@ export default function App() {
     return (
       <ScrollView style={styles.screen} contentContainerStyle={styles.centerContent}>
         <View style={styles.card}>
-          <Text style={styles.headerTitle}>Guitar Master V2</Text>
+          <Text style={styles.headerTitle}>Guitar Master</Text>
           <Text style={styles.headerSubtitle}>Sign in to continue your journey</Text>
           <TextInput style={styles.input} placeholder="Email Address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
           <TextInput style={styles.input} placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry />
@@ -334,20 +355,35 @@ export default function App() {
   if (view === 'teacher-dashboard') {
     return (
       <ScrollView style={styles.screen}>
-                <View style={styles.dashboardHeader}>
+        <View style={styles.dashboardHeader}>
           <Text style={styles.dashboardTitle}>Teacher Dashboard</Text>
-          <View style={{ width: 120 }}>
-            <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
-          </View>
+          <View style={{ width: 120 }}><StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" /></View>
         </View>
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>{editingLessonId ? 'Edit Lesson' : 'Create New Lesson'}</Text>
           <TextInput style={styles.input} placeholder="Lesson Title" value={lessonTitle} onChangeText={setLessonTitle} />
           <TextInput style={styles.input} placeholder="Short Description" value={lessonDesc} onChangeText={setLessonDesc} />
-          <TextInput style={[styles.input, { height: 80 }]} placeholder="Paste YouTube Link here" value={lessonContent} onChangeText={setLessonContent} multiline />
+          <TextInput style={[styles.input, { height: 60 }]} placeholder="Paste YouTube Link here (Optional)" value={lessonContent} onChangeText={setLessonContent} multiline />
+          
+          {/* File Upload Input */}
+          <Text style={styles.label}>Or Upload a File (Image/PDF):</Text>
+          <input 
+            type="file" 
+            accept="image/*,application/pdf"
+            onChange={(e) => setSelectedFile(e.target.files[0])}
+            style={styles.fileInput}
+          />
+          {selectedFile && <Text style={styles.fileName}>Selected: {selectedFile.name}</Text>}
+
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
-          <StyledButton title={editingLessonId ? 'Update Lesson' : 'Publish Lesson'} onPress={handleSaveLesson} color={editingLessonId ? '#f59e0b' : '#10b981'} />
+          
+          <StyledButton 
+            title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'Publish Lesson')} 
+            onPress={handleSaveLesson} 
+            color={editingLessonId ? '#f59e0b' : '#10b981'} 
+            disabled={uploading}
+          />
           {editingLessonId ? (
             <TouchableOpacity onPress={cancelEdit} style={{ marginTop: 15, alignItems: 'center' }}>
               <Text style={{ color: '#64748b', fontSize: 14, fontWeight: '600' }}>Cancel Editing</Text>
@@ -364,12 +400,8 @@ export default function App() {
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
               <View style={styles.actionRow}>
-                <View style={{ flex: 1, marginRight: 10 }}>
-                  <StyledButton title="Edit" onPress={() => startEdit(lesson)} color="#f59e0b" />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <StyledButton title="Delete" onPress={() => handleDeleteLesson(lesson.id)} color="#ef4444" />
-                </View>
+                <View style={{ flex: 1, marginRight: 10 }}><StyledButton title="Edit" onPress={() => startEdit(lesson)} color="#f59e0b" /></View>
+                <View style={{ flex: 1 }}><StyledButton title="Delete" onPress={() => handleDeleteLesson(lesson.id)} color="#ef4444" /></View>
               </View>
             </View>
           ))
@@ -382,14 +414,11 @@ export default function App() {
   }
 
   // --- STUDENT DASHBOARD ---
-     console.log("Student Dashboard Rendered! Lessons count:", lessons.length);
   return (
     <ScrollView style={styles.screen}>
-            <View style={styles.dashboardHeader}>
+      <View style={styles.dashboardHeader}>
         <Text style={styles.dashboardTitle}>Student Dashboard</Text>
-        <View style={{ width: 120 }}>
-          <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
-        </View>
+        <View style={{ width: 120 }}><StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" /></View>
       </View>
 
       <Text style={styles.sectionTitleOutside}>Available Lessons</Text>
@@ -407,50 +436,40 @@ export default function App() {
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
               
+              {/* 1. YouTube Video */}
               {videoId ? (
-                <iframe
-                  width="100%"
-                  height="220"
-                  src={`https://www.youtube.com/embed/${videoId}`}
-                  title={lesson.title}
-                  frameBorder="0"
-                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                  allowFullScreen
-                  style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }}
-                />
-              ) : (
-                <Text style={styles.lessonContent}>Content: {lesson.content}</Text>
-              )}
+                <iframe width="100%" height="220" src={`https://www.youtube.com/embed/${videoId}`} title={lesson.title} frameBorder="0" allowFullScreen style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
+              ) : null}
 
-              <StyledButton 
-                title={isCompleted ? "Completed ✓" : "Mark as Complete"} 
-                onPress={() => toggleComplete(lesson.id)} 
-                color={isCompleted ? "#10b981" : "#4f46e5"} 
-              />
+              {/* 2. Uploaded Image */}
+              {lesson.fileType && lesson.fileType.startsWith('image/') ? (
+                <img src={lesson.fileUrl} alt={lesson.title} style={{ width: '100%', borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
+              ) : null}
+
+              {/* 3. Uploaded PDF */}
+              {lesson.fileType === 'application/pdf' ? (
+                <iframe src={lesson.fileUrl} title={lesson.title} style={{ width: '100%', height: 400, borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
+              ) : null}
+
+              {/* Fallback Text */}
+              {!videoId && !lesson.fileUrl && lesson.content ? (
+                <Text style={styles.lessonContent}>Content: {lesson.content}</Text>
+              ) : null}
+
+              <StyledButton title={isCompleted ? "Completed ✓" : "Mark as Complete"} onPress={() => toggleComplete(lesson.id)} color={isCompleted ? "#10b981" : "#4f46e5"} />
 
               {/* Comments Section */}
               <View style={styles.commentsContainer}>
                 <Text style={styles.commentsHeader}>Discussion ({lessonComments.length})</Text>
-                
                 {lessonComments.map((comment) => (
                   <View key={comment.id} style={styles.commentItem}>
                     <Text style={styles.commentUser}>{comment.userEmail.split('@')[0]}</Text>
                     <Text style={styles.commentText}>{comment.text}</Text>
                   </View>
                 ))}
-
                 <View style={styles.commentInputRow}>
-                  <TextInput 
-                    style={styles.commentInput}
-                    placeholder="Write a comment..."
-                    value={commentInputs[lesson.id] || ''}
-                    onChangeText={(text) => setCommentInputs(prev => ({ ...prev, [lesson.id]: text }))}
-                  />
-                  <TouchableOpacity 
-                    onPress={() => postComment(lesson.id)}
-                    style={styles.smallPostButton}
-                    activeOpacity={0.8}
-                  >
+                  <TextInput style={styles.commentInput} placeholder="Write a comment..." value={commentInputs[lesson.id] || ''} onChangeText={(text) => setCommentInputs(prev => ({ ...prev, [lesson.id]: text }))} />
+                  <TouchableOpacity onPress={() => postComment(lesson.id)} style={styles.smallPostButton} activeOpacity={0.8}>
                     <Text style={styles.smallPostButtonText}>Post</Text>
                   </TouchableOpacity>
                 </View>
@@ -496,8 +515,6 @@ const styles = StyleSheet.create({
   linkContainer: { marginTop: 24, alignItems: 'center' },
   linkText: { color: '#4f46e5', fontSize: 15, fontWeight: '600' },
   actionRow: { flexDirection: 'row', marginTop: 15 },
-  
-  // Comment Styles
   commentsContainer: { marginTop: 25, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 20 },
   commentsHeader: { fontSize: 16, fontWeight: 'bold', color: '#0f172a', marginBottom: 15 },
   commentItem: { backgroundColor: '#f8fafc', padding: 12, borderRadius: 8, marginBottom: 10, borderWidth: 1, borderColor: '#f1f5f9' },
@@ -507,4 +524,6 @@ const styles = StyleSheet.create({
   commentInput: { flex: 1, height: 44, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8, paddingHorizontal: 12, fontSize: 14, marginRight: 10 },
   smallPostButton: { backgroundColor: '#4f46e5', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, justifyContent: 'center', alignItems: 'center', marginLeft: 10 },
   smallPostButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
+  fileInput: { width: '100%', marginBottom: 15, padding: 10, backgroundColor: '#f8fafc', borderRadius: 8, border: '1px solid #e2e8f0' }, 
+  fileName: { fontSize: 12, color: '#4f46e5', marginBottom: 15, fontWeight: '600' }, 
 });
