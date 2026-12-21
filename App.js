@@ -334,9 +334,11 @@ export default function App() {
   if (view === 'teacher-dashboard') {
     return (
       <ScrollView style={styles.screen}>
-        <View style={styles.dashboardHeader}>
+                <View style={styles.dashboardHeader}>
           <Text style={styles.dashboardTitle}>Teacher Dashboard</Text>
-          <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
+          <View style={{ width: 120 }}>
+            <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
+          </View>
         </View>
 
         <View style={styles.card}>
@@ -380,11 +382,14 @@ export default function App() {
   }
 
   // --- STUDENT DASHBOARD ---
+     console.log("Student Dashboard Rendered! Lessons count:", lessons.length);
   return (
     <ScrollView style={styles.screen}>
-      <View style={styles.dashboardHeader}>
+            <View style={styles.dashboardHeader}>
         <Text style={styles.dashboardTitle}>Student Dashboard</Text>
-        <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
+        <View style={{ width: 120 }}>
+          <StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" />
+        </View>
       </View>
 
       <Text style={styles.sectionTitleOutside}>Available Lessons</Text>
