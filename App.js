@@ -446,11 +446,13 @@ export default function App() {
                     value={commentInputs[lesson.id] || ''}
                     onChangeText={(text) => setCommentInputs(prev => ({ ...prev, [lesson.id]: text }))}
                   />
-                  <StyledButton 
-                    title="Post" 
-                    onPress={() => postComment(lesson.id)} 
-                    color="#4f46e5" 
-                  />
+                  <TouchableOpacity 
+                    onPress={() => postComment(lesson.id)}
+                    style={styles.smallPostButton}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.smallPostButtonText}>Post</Text>
+                  </TouchableOpacity>
                 </View>
               </View>
             </View>
@@ -503,4 +505,6 @@ const styles = StyleSheet.create({
   commentText: { fontSize: 14, color: '#334155', lineHeight: 20 },
   commentInputRow: { flexDirection: 'row', marginTop: 10, alignItems: 'center' },
   commentInput: { flex: 1, height: 44, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 8, paddingHorizontal: 12, fontSize: 14, marginRight: 10 },
+  smallPostButton: { backgroundColor: '#4f46e5', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, justifyContent: 'center', alignItems: 'center', marginLeft: 10 },
+  smallPostButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
 });
