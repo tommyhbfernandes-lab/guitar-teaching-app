@@ -134,8 +134,7 @@ export default function App() {
     formData.append('file', file);
     formData.append('upload_preset', UPLOAD_PRESET);
 
-    const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/auto/upload`, {
-      method: 'POST',
+   const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/auto/upload`, {      method: 'POST',
       body: formData,
     });
     const data = await res.json();
@@ -379,7 +378,7 @@ export default function App() {
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
           
           <StyledButton 
-            title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'Publish Lesson')} 
+            title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'PUBLISH LESSON V5')} 
             onPress={handleSaveLesson} 
             color={editingLessonId ? '#f59e0b' : '#10b981'} 
             disabled={uploading}
