@@ -15,14 +15,12 @@ const CLOUD_NAME = 'sahu1fsb';
 const UPLOAD_PRESET = 'guitar_app_unsigned'; 
 // --------------------------------
 
-// Helper function to extract YouTube Video ID
 const getYouTubeId = (url) => {
   const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
   const match = url.match(regExp);
   return (match && match[2].length === 11) ? match[2] : null;
 };
 
-// Reusable Styled Button Component
 const StyledButton = ({ title, onPress, color = '#4f46e5', textColor = '#ffffff', disabled = false }) => (
   <TouchableOpacity 
     onPress={onPress} 
@@ -42,7 +40,7 @@ export default function App() {
   const [status, setStatus] = useState('');
   const [currentUserId, setCurrentUserId] = useState('');
 
-  // Lesson Form States
+  // Lesson States
   const [lessonTitle, setLessonTitle] = useState('');
   const [lessonDesc, setLessonDesc] = useState('');
   const [lessonContent, setLessonContent] = useState('');
@@ -50,16 +48,22 @@ export default function App() {
   const [selectedFile, setSelectedFile] = useState(null); 
   const [uploading, setUploading] = useState(false); 
 
-  // Teacher States
+  // Teacher Profile States
+  const [profileBio, setProfileBio] = useState('');
+  const [profileSocial, setProfileSocial] = useState('');
+  const [profilePicUrl, setProfilePicUrl] = useState('');
+  const [profilePicFile, setProfilePicFile] = useState(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Data States
   const [myLessons, setMyLessons] = useState([]);
   const [loadingMyLessons, setLoadingMyLessons] = useState(false);
-
-  // Student States
   const [lessons, setLessons] = useState([]);
   const [loadingLessons, setLoadingLessons] = useState(false);
   const [completedLessonIds, setCompletedLessonIds] = useState([]);
   const [comments, setComments] = useState([]);
   const [commentInputs, setCommentInputs] = useState({}); 
+  const [teacherDataMap, setTeacherDataMap] = useState({}); // Stores teacher profiles for students
 
   const handleLogin = async () => {
     setStatus('Logging in...');
@@ -72,8 +76,15 @@ export default function App() {
       const docSnap = await getDoc(docRef);
 
       if (docSnap.exists()) {
-        const userRole = docSnap.data().role;
+        const userData = docSnap.data();
+        const userRole = userData.role;
         setStatus('');
+        
+        // Load profile data if available
+        setProfileBio(userData.bio || '');
+        setProfileSocial(userData.social || '');
+        setProfilePicUrl(userData.profilePic || '');
+
         if (userRole === 'teacher') {
           setView('teacher-dashboard');
           loadMyLessons(user.uid); 
@@ -110,6 +121,48 @@ export default function App() {
     }
   };
 
+  // --- TEACHER PROFILE LOGIC ---
+  const saveTeacherProfile = async () => {
+    setSavingProfile(true);
+    try {
+      let finalPicUrl = profilePicUrl;
+      
+      // Upload new picture if selected
+      if (profilePicFile) {
+        finalPicUrl = await uploadToCloudinary(profilePicFile);
+      }
+
+      await updateDoc(doc(db, 'users', currentUserId), {
+        bio: profileBio,
+        social: profileSocial,
+        profilePic: finalPicUrl
+      });
+
+      setProfilePicUrl(finalPicUrl);
+      setProfilePicFile(null);
+      window.alert('Profile updated successfully!');
+    } catch (error) {
+      window.alert('Error saving profile: ' + error.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const uploadToCloudinary = async (file) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('upload_preset', UPLOAD_PRESET);
+
+    const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+    const resourceType = isPdf ? 'raw' : 'image';
+    const uploadUrl = `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/${resourceType}/upload`;
+
+    const res = await fetch(uploadUrl, { method: 'POST', body: formData });
+    const data = await res.json();
+    if (!data.secure_url) throw new Error(data.error?.message || 'Upload failed');
+    return data.secure_url;
+  };
+
   const startEdit = (lesson) => {
     setLessonTitle(lesson.title);
     setLessonDesc(lesson.description);
@@ -125,22 +178,6 @@ export default function App() {
     setLessonContent('');
     setEditingLessonId(null);
     setSelectedFile(null);
-  };
-
-  // FIXED: Cloudinary Upload Function — PDFs go to /raw/, images go to /image/
-  const uploadToCloudinary = async (file) => {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('upload_preset', UPLOAD_PRESET);
-
-    const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
-    const resourceType = isPdf ? 'raw' : 'image';
-    const uploadUrl = `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/${resourceType}/upload`;
-
-    const res = await fetch(uploadUrl, { method: 'POST', body: formData });
-    const data = await res.json();
-    if (!data.secure_url) throw new Error(data.error?.message || 'Upload failed');
-    return data.secure_url;
   };
 
   const handleSaveLesson = async () => {
@@ -218,6 +255,7 @@ export default function App() {
     }
   };
 
+  // --- STUDENT LOGIC ---
   const loadLessons = async () => {
     setLoadingLessons(true);
     try {
@@ -225,6 +263,18 @@ export default function App() {
       const lessonsList = [];
       querySnapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
       setLessons(lessonsList);
+
+      // Fetch teacher profiles for these lessons
+      const teacherIds = [...new Set(lessonsList.map(l => l.teacherId).filter(Boolean))];
+      const profiles = {};
+      
+      for (const tId of teacherIds) {
+        const tSnap = await getDoc(doc(db, 'users', tId));
+        if (tSnap.exists()) {
+          profiles[tId] = tSnap.data();
+        }
+      }
+      setTeacherDataMap(profiles);
     } catch (error) {
       console.error("Error fetching lessons: ", error);
     } finally {
@@ -300,6 +350,7 @@ export default function App() {
     setCompletedLessonIds([]);
     setComments([]);
     setCurrentUserId('');
+    setTeacherDataMap({});
   };
 
   // --- LOGIN SCREEN ---
@@ -358,6 +409,56 @@ export default function App() {
           <View style={{ width: 120 }}><StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" /></View>
         </View>
 
+        {/* --- NEW: TEACHER PROFILE SECTION --- */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>My Teacher Profile</Text>
+          
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 20 }}>
+            {profilePicUrl ? (
+              <img src={profilePicUrl} alt="Profile" style={{ width: 80, height: 80, borderRadius: 40, objectFit: 'cover', marginRight: 15 }} />
+            ) : (
+              <View style={{ width: 80, height: 80, borderRadius: 40, backgroundColor: '#e2e8f0', marginRight: 15, justifyContent: 'center', alignItems: 'center' }}>
+                <Text style={{ color: '#64748b', fontSize: 24 }}>?</Text>
+              </View>
+            )}
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#0f172a' }}>{email}</Text>
+              <Text style={{ fontSize: 12, color: '#64748b' }}>Your public teacher identity</Text>
+            </View>
+          </View>
+
+          <TextInput 
+            style={[styles.input, { height: 80 }]} 
+            placeholder="Write a short bio (e.g., '10 years experience in rock guitar...')" 
+            value={profileBio} 
+            onChangeText={setProfileBio} 
+            multiline 
+          />
+          <TextInput 
+            style={styles.input} 
+            placeholder="Social Link / Website URL (Optional)" 
+            value={profileSocial} 
+            onChangeText={setProfileSocial} 
+            autoCapitalize="none"
+          />
+          
+          <Text style={styles.label}>Update Profile Picture:</Text>
+          <input 
+            type="file" 
+            accept="image/*"
+            onChange={(e) => setProfilePicFile(e.target.files[0])}
+            style={styles.fileInput}
+          />
+          
+          <StyledButton 
+            title={savingProfile ? 'Saving...' : 'Save Profile'} 
+            onPress={saveTeacherProfile} 
+            color="#4f46e5" 
+            disabled={savingProfile}
+          />
+        </View>
+
+        {/* --- LESSON CREATION --- */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>{editingLessonId ? 'Edit Lesson' : 'Create New Lesson'}</Text>
           <TextInput style={styles.input} placeholder="Lesson Title" value={lessonTitle} onChangeText={setLessonTitle} />
@@ -427,52 +528,56 @@ export default function App() {
           const videoId = getYouTubeId(lesson.content);
           const isCompleted = completedLessonIds.includes(lesson.id);
           const lessonComments = comments.filter(c => c.lessonId === lesson.id);
+          const teacher = teacherDataMap[lesson.teacherId] || {};
+          const teacherName = teacher.email ? teacher.email.split('@')[0] : 'Unknown Teacher';
           
           return (
             <View key={lesson.id} style={styles.lessonCard}>
+              
+              {/* --- NEW: TEACHER PROFILE DISPLAY --- */}
+              <View style={styles.teacherHeader}>
+                {teacher.profilePic ? (
+                  <img src={teacher.profilePic} alt="Teacher" style={styles.teacherAvatar} />
+                ) : (
+                  <View style={styles.teacherAvatarPlaceholder}>
+                    <Text style={{ color: '#fff', fontWeight: 'bold' }}>{teacherName.charAt(0).toUpperCase()}</Text>
+                  </View>
+                )}
+                <View style={{ flex: 1, marginLeft: 12 }}>
+                  <Text style={styles.teacherName}>Taught by {teacherName}</Text>
+                  {teacher.bio ? <Text style={styles.teacherBio}>"{teacher.bio}"</Text> : null}
+                  {teacher.social ? (
+                    <a href={teacher.social} target="_blank" rel="noopener noreferrer" style={styles.teacherLink}>
+                      🔗 Visit Teacher's Site
+                    </a>
+                  ) : null}
+                </View>
+              </View>
+              {/* ----------------------------------- */}
+
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
               
-              {/* YouTube Video */}
               {videoId ? (
                 <iframe width="100%" height="220" src={`https://www.youtube.com/embed/${videoId}`} title={lesson.title} frameBorder="0" allowFullScreen style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
               ) : null}
 
-              {/* Uploaded Image */}
               {lesson.fileType && lesson.fileType.startsWith('image/') ? (
                 <img src={lesson.fileUrl} alt={lesson.title} style={{ width: '100%', borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
               ) : null}
 
-              {/* FIXED: PDF opens in new tab instead of iframe */}
               {lesson.fileType === 'application/pdf' && lesson.fileUrl ? (
-                <a 
-                  href={lesson.fileUrl} 
-                  target="_blank" 
-                  rel="noopener noreferrer"
-                  style={{ 
-                    display: 'block', 
-                    textAlign: 'center', 
-                    margin: '15px 0', 
-                    padding: '12px',
-                    backgroundColor: '#4f46e5', 
-                    color: '#ffffff', 
-                    borderRadius: 8, 
-                    fontWeight: '700', 
-                    textDecoration: 'none' 
-                  }}
-                >
+                <a href={lesson.fileUrl} target="_blank" rel="noopener noreferrer" style={styles.pdfButton}>
                   📄 View / Download PDF
                 </a>
               ) : null}
 
-              {/* Fallback Text */}
               {!videoId && !lesson.fileUrl && lesson.content ? (
                 <Text style={styles.lessonContent}>Content: {lesson.content}</Text>
               ) : null}
 
               <StyledButton title={isCompleted ? "Completed ✓" : "Mark as Complete"} onPress={() => toggleComplete(lesson.id)} color={isCompleted ? "#10b981" : "#4f46e5"} />
 
-              {/* Comments Section */}
               <View style={styles.commentsContainer}>
                 <Text style={styles.commentsHeader}>Discussion ({lessonComments.length})</Text>
                 {lessonComments.map((comment) => (
@@ -511,7 +616,7 @@ const styles = StyleSheet.create({
   headerSubtitle: { fontSize: 16, textAlign: 'center', marginBottom: 30, color: '#64748b' },
   sectionTitle: { fontSize: 20, fontWeight: 'bold', marginBottom: 20, color: '#0f172a' },
   sectionTitleOutside: { fontSize: 20, fontWeight: 'bold', marginHorizontal: 20, marginTop: 30, marginBottom: 15, color: '#0f172a' },
-  lessonTitle: { fontSize: 20, fontWeight: 'bold', marginBottom: 8, color: '#0f172a' },
+  lessonTitle: { fontSize: 20, fontWeight: 'bold', marginBottom: 8, color: '#0f172a', marginTop: 15 },
   lessonDesc: { fontSize: 15, marginBottom: 10, color: '#475569', lineHeight: 22 },
   lessonContent: { fontSize: 14, color: '#64748b', fontStyle: 'italic', marginTop: 10 },
   label: { fontSize: 14, fontWeight: 'bold', marginBottom: 12, color: '#475569', textTransform: 'uppercase', letterSpacing: 0.5 },
@@ -539,5 +644,14 @@ const styles = StyleSheet.create({
   smallPostButton: { backgroundColor: '#4f46e5', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, justifyContent: 'center', alignItems: 'center', marginLeft: 10 },
   smallPostButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
   fileInput: { width: '100%', marginBottom: 15, padding: 10, backgroundColor: '#f8fafc', borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0' },
-  fileName: { fontSize: 12, color: '#4f46e5', marginBottom: 15, fontWeight: '600' }
+  fileName: { fontSize: 12, color: '#4f46e5', marginBottom: 15, fontWeight: '600' },
+  pdfButton: { display: 'block', textAlign: 'center', margin: '15px 0', padding: '12px', backgroundColor: '#4f46e5', color: '#ffffff', borderRadius: 8, fontWeight: '700', textDecoration: 'none' },
+  
+  // NEW: Teacher Profile Styles
+  teacherHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 15, paddingBottom: 15, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
+  teacherAvatar: { width: 50, height: 50, borderRadius: 25, objectFit: 'cover' },
+  teacherAvatarPlaceholder: { width: 50, height: 50, borderRadius: 25, backgroundColor: '#4f46e5', justifyContent: 'center', alignItems: 'center' },
+  teacherName: { fontSize: 14, fontWeight: 'bold', color: '#0f172a' },
+  teacherBio: { fontSize: 12, color: '#64748b', fontStyle: 'italic', marginTop: 2 },
+  teacherLink: { fontSize: 12, color: '#4f46e5', fontWeight: '600', marginTop: 2, textDecoration: 'none' }
 });
