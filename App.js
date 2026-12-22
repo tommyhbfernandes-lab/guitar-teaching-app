@@ -127,25 +127,19 @@ export default function App() {
     setSelectedFile(null);
   };
 
-  // FIXED: Cloudinary Upload Function (No duplicates!)
-    const uploadToCloudinary = async (file) => {
+  // FIXED: Cloudinary Upload Function — PDFs go to /raw/, images go to /image/
+  const uploadToCloudinary = async (file) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('upload_preset', UPLOAD_PRESET);
 
-    // 1. Check if it's a PDF
     const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
-    
-    // 2. If it's a PDF, send to 'raw'. If it's an image, send to 'image'.
     const resourceType = isPdf ? 'raw' : 'image';
-
     const uploadUrl = `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/${resourceType}/upload`;
 
-    const res = await fetch(uploadUrl, {
-      method: 'POST',
-      body: formData,
-    });
+    const res = await fetch(uploadUrl, { method: 'POST', body: formData });
     const data = await res.json();
+    if (!data.secure_url) throw new Error(data.error?.message || 'Upload failed');
     return data.secure_url;
   };
 
@@ -439,24 +433,46 @@ export default function App() {
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
               
+              {/* YouTube Video */}
               {videoId ? (
                 <iframe width="100%" height="220" src={`https://www.youtube.com/embed/${videoId}`} title={lesson.title} frameBorder="0" allowFullScreen style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
               ) : null}
 
+              {/* Uploaded Image */}
               {lesson.fileType && lesson.fileType.startsWith('image/') ? (
                 <img src={lesson.fileUrl} alt={lesson.title} style={{ width: '100%', borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
               ) : null}
 
-              {lesson.fileType === 'application/pdf' ? (
-                <iframe src={lesson.fileUrl} title={lesson.title} style={{ width: '100%', height: 400, borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
+              {/* FIXED: PDF opens in new tab instead of iframe */}
+              {lesson.fileType === 'application/pdf' && lesson.fileUrl ? (
+                <a 
+                  href={lesson.fileUrl} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  style={{ 
+                    display: 'block', 
+                    textAlign: 'center', 
+                    margin: '15px 0', 
+                    padding: '12px',
+                    backgroundColor: '#4f46e5', 
+                    color: '#ffffff', 
+                    borderRadius: 8, 
+                    fontWeight: '700', 
+                    textDecoration: 'none' 
+                  }}
+                >
+                  📄 View / Download PDF
+                </a>
               ) : null}
 
+              {/* Fallback Text */}
               {!videoId && !lesson.fileUrl && lesson.content ? (
                 <Text style={styles.lessonContent}>Content: {lesson.content}</Text>
               ) : null}
 
               <StyledButton title={isCompleted ? "Completed ✓" : "Mark as Complete"} onPress={() => toggleComplete(lesson.id)} color={isCompleted ? "#10b981" : "#4f46e5"} />
 
+              {/* Comments Section */}
               <View style={styles.commentsContainer}>
                 <Text style={styles.commentsHeader}>Discussion ({lessonComments.length})</Text>
                 {lessonComments.map((comment) => (
