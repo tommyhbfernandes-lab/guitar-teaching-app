@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { initializeApp } from 'firebase/app';
-import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged } from 'firebase/auth';
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, sendEmailVerification, signOut } from 'firebase/auth';
 import { getFirestore, doc, setDoc, getDoc, collection, addDoc, getDocs, deleteDoc, query, where, updateDoc, onSnapshot, orderBy } from 'firebase/firestore';
 import { firebaseConfig } from './firebase';
 
@@ -36,10 +36,9 @@ export default function App() {
   const [view, setView] = useState('login'); 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState('student'); 
   const [status, setStatus] = useState('');
   const [currentUserId, setCurrentUserId] = useState('');
-  const [loading, setLoading] = useState(true); // NEW: For auth check
+  const [loading, setLoading] = useState(true);
 
   // Lesson States
   const [lessonTitle, setLessonTitle] = useState('');
@@ -66,10 +65,18 @@ export default function App() {
   const [commentInputs, setCommentInputs] = useState({}); 
   const [teacherDataMap, setTeacherDataMap] = useState({});
 
-  // --- FIX #1: AUTO-LOGIN ON PAGE REFRESH ---
+  // --- AUTH STATE LISTENER (Handles Login Persistence & Email Verification) ---
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
+        // SECURITY CHECK: Email Verification
+        if (!user.emailVerified) {
+          await signOut(auth);
+          setStatus('Please verify your email address before logging in.');
+          setLoading(false);
+          return;
+        }
+
         setCurrentUserId(user.uid);
         setEmail(user.email);
         
@@ -101,7 +108,7 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // --- FIX #2: REAL-TIME LESSONS LISTENER ---
+  // --- REAL-TIME LESSONS LISTENER ---
   useEffect(() => {
     if (view === 'student-dashboard') {
       setLoadingLessons(true);
@@ -110,15 +117,12 @@ export default function App() {
         snapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
         setLessons(lessonsList);
 
-        // Fetch teacher profiles for these lessons
         const teacherIds = [...new Set(lessonsList.map(l => l.teacherId).filter(Boolean))];
         const profiles = {};
         
         for (const tId of teacherIds) {
           const tSnap = await getDoc(doc(db, 'users', tId));
-          if (tSnap.exists()) {
-            profiles[tId] = tSnap.data();
-          }
+          if (tSnap.exists()) profiles[tId] = tSnap.data();
         }
         setTeacherDataMap(profiles);
         setLoadingLessons(false);
@@ -128,7 +132,7 @@ export default function App() {
     }
   }, [view]);
 
-  // --- FIX #2: REAL-TIME COMMENTS LISTENER ---
+  // --- REAL-TIME COMMENTS LISTENER ---
   useEffect(() => {
     if (view === 'student-dashboard') {
       const unsubscribe = onSnapshot(
@@ -139,36 +143,40 @@ export default function App() {
           setComments(commentsList);
         }
       );
-
       return () => unsubscribe();
     }
   }, [view]);
 
-  // --- MODIFIED: Just authenticates, onAuthStateChanged handles routing ---
   const handleLogin = async () => {
     setStatus('Logging in...');
     try {
       await signInWithEmailAndPassword(auth, email, password);
-      // onAuthStateChanged will handle the rest
     } catch (error) {
       setStatus('Invalid email or password.');
       setLoading(false);
     }
   };
 
+  // --- SECURE REGISTRATION (Sends Verification Email) ---
   const handleRegister = async () => {
     setStatus('Creating account...');
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
 
+      // 1. Send Verification Email
+      await sendEmailVerification(user);
+
+      // 2. Save User to Database (Default role is ALWAYS 'student')
       await setDoc(doc(db, 'users', user.uid), {
         email: email,
-        role: role,
+        role: 'student', // <--- SECURITY: No one can register as a teacher directly
         createdAt: new Date().toISOString()
       });
 
-      setStatus('Account created! Please log in.');
+      // 3. Log them out so they must verify email first
+      await signOut(auth);
+      setStatus('Account created! Check your email to verify your account, then log in.');
       setView('login'); 
     } catch (error) {
       setStatus('Error: ' + error.message);
@@ -179,15 +187,10 @@ export default function App() {
     setSavingProfile(true);
     try {
       let finalPicUrl = profilePicUrl;
-      
-      if (profilePicFile) {
-        finalPicUrl = await uploadToCloudinary(profilePicFile);
-      }
+      if (profilePicFile) finalPicUrl = await uploadToCloudinary(profilePicFile);
 
       await updateDoc(doc(db, 'users', currentUserId), {
-        bio: profileBio,
-        social: profileSocial,
-        profilePic: finalPicUrl
+        bio: profileBio, social: profileSocial, profilePic: finalPicUrl
       });
 
       setProfilePicUrl(finalPicUrl);
@@ -225,38 +228,20 @@ export default function App() {
   };
 
   const cancelEdit = () => {
-    setLessonTitle('');
-    setLessonDesc('');
-    setLessonContent('');
-    setEditingLessonId(null);
-    setSelectedFile(null);
+    setLessonTitle(''); setLessonDesc(''); setLessonContent('');
+    setEditingLessonId(null); setSelectedFile(null);
   };
 
   const handleSaveLesson = async () => {
-    if (!lessonTitle || !lessonDesc) {
-      window.alert('Please enter a title and description.');
-      return;
-    }
-
-    setUploading(true);
-    setStatus('Saving...');
-
+    if (!lessonTitle || !lessonDesc) { window.alert('Please enter a title and description.'); return; }
+    setUploading(true); setStatus('Saving...');
     try {
-      let fileUrl = null;
-      let fileType = null;
-
-      if (selectedFile) {
-        fileUrl = await uploadToCloudinary(selectedFile);
-        fileType = selectedFile.type;
-      }
+      let fileUrl = null; let fileType = null;
+      if (selectedFile) { fileUrl = await uploadToCloudinary(selectedFile); fileType = selectedFile.type; }
 
       const lessonData = {
-        title: lessonTitle,
-        description: lessonDesc,
-        content: lessonContent, 
-        fileUrl: fileUrl,       
-        fileType: fileType,     
-        updatedAt: new Date().toISOString()
+        title: lessonTitle, description: lessonDesc, content: lessonContent, 
+        fileUrl: fileUrl, fileType: fileType, updatedAt: new Date().toISOString()
       };
 
       if (editingLessonId) {
@@ -268,15 +253,9 @@ export default function App() {
         await addDoc(collection(db, 'lessons'), lessonData);
         window.alert('Lesson published successfully!');
       }
-
-      cancelEdit();
-      setStatus('');
-      loadMyLessons(auth.currentUser.uid);
-    } catch (error) {
-      setStatus('Error saving lesson: ' + error.message);
-    } finally {
-      setUploading(false);
-    }
+      cancelEdit(); setStatus(''); loadMyLessons(auth.currentUser.uid);
+    } catch (error) { setStatus('Error saving lesson: ' + error.message); }
+    finally { setUploading(false); }
   };
 
   const loadMyLessons = async (teacherId) => {
@@ -287,23 +266,15 @@ export default function App() {
       const lessonsList = [];
       querySnapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
       setMyLessons(lessonsList);
-    } catch (error) {
-      console.error("Error fetching my lessons: ", error);
-    } finally {
-      setLoadingMyLessons(false);
-    }
+    } catch (error) { console.error("Error fetching my lessons: ", error); }
+    finally { setLoadingMyLessons(false); }
   };
 
   const handleDeleteLesson = async (lessonId) => {
     if (editingLessonId === lessonId) cancelEdit();
-    const isConfirmed = window.confirm("Are you sure you want to delete this lesson?");
-    if (isConfirmed) {
-      try {
-        await deleteDoc(doc(db, 'lessons', lessonId));
-        loadMyLessons(auth.currentUser.uid); 
-      } catch (error) {
-        window.alert('Error deleting lesson.');
-      }
+    if (window.confirm("Are you sure you want to delete this lesson?")) {
+      try { await deleteDoc(doc(db, 'lessons', lessonId)); loadMyLessons(auth.currentUser.uid); } 
+      catch (error) { window.alert('Error deleting lesson.'); }
     }
   };
 
@@ -314,9 +285,7 @@ export default function App() {
       const completedIds = [];
       querySnapshot.forEach((doc) => completedIds.push(doc.data().lessonId));
       setCompletedLessonIds(completedIds);
-    } catch (error) {
-      console.error("Error fetching progress: ", error);
-    }
+    } catch (error) { console.error("Error fetching progress: ", error); }
   };
 
   const toggleComplete = async (lessonId) => {
@@ -332,9 +301,7 @@ export default function App() {
         });
         setCompletedLessonIds(prev => [...prev, lessonId]);
       }
-    } catch (error) {
-      window.alert('Error updating progress.');
-    }
+    } catch (error) { window.alert('Error updating progress.'); }
   };
 
   const postComment = async (lessonId) => {
@@ -345,28 +312,17 @@ export default function App() {
         lessonId: lessonId, userId: currentUserId, userEmail: email, text: text, createdAt: new Date().toISOString()
       });
       setCommentInputs(prev => ({ ...prev, [lessonId]: '' }));
-      // onSnapshot listener will auto-update comments
-    } catch (error) {
-      window.alert('Error posting comment.');
-    }
+    } catch (error) { window.alert('Error posting comment.'); }
   };
 
   const handleLogout = async () => {
     cancelEdit();
-    await auth.signOut();
-    setView('login'); 
-    setStatus(''); 
-    setEmail(''); 
-    setPassword(''); 
-    setMyLessons([]); 
-    setLessons([]);
-    setCompletedLessonIds([]);
-    setComments([]);
-    setCurrentUserId('');
-    setTeacherDataMap({});
+    await signOut(auth);
+    setView('login'); setStatus(''); setEmail(''); setPassword(''); 
+    setMyLessons([]); setLessons([]); setCompletedLessonIds([]);
+    setComments([]); setCurrentUserId(''); setTeacherDataMap({});
   };
 
-  // --- LOADING SCREEN (while auth check happens) ---
   if (loading) {
     return (
       <View style={[styles.screen, { justifyContent: 'center', alignItems: 'center' }]}>
@@ -395,7 +351,7 @@ export default function App() {
     );
   }
 
-  // --- REGISTER SCREEN ---
+  // --- REGISTER SCREEN (NO TEACHER TOGGLE) ---
   if (view === 'register') {
     return (
       <ScrollView style={styles.screen} contentContainerStyle={styles.centerContent}>
@@ -404,15 +360,12 @@ export default function App() {
           <Text style={styles.headerSubtitle}>Join the guitar community</Text>
           <TextInput style={styles.input} placeholder="Email Address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
           <TextInput style={styles.input} placeholder="Password (min 6 chars)" value={password} onChangeText={setPassword} secureTextEntry />
-          <Text style={styles.label}>I am a:</Text>
-          <View style={styles.roleContainer}>
-            <TouchableOpacity style={[styles.roleButton, role === 'student' && styles.roleButtonActive]} onPress={() => setRole('student')} activeOpacity={0.8}>
-              <Text style={[styles.roleText, role === 'student' && styles.roleTextActive]}>Student</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.roleButton, role === 'teacher' && styles.roleButtonActive]} onPress={() => setRole('teacher')} activeOpacity={0.8}>
-              <Text style={[styles.roleText, role === 'teacher' && styles.roleTextActive]}>Teacher</Text>
-            </TouchableOpacity>
-          </View>
+          
+          <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginBottom: 20 }}>
+            Note: All new accounts are created as Students. 
+            Contact an admin to become a Teacher.
+          </Text>
+
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
           <StyledButton title="Create Account" onPress={handleRegister} color="#10b981" />
           <TouchableOpacity onPress={() => { setView('login'); setStatus(''); }} style={styles.linkContainer}>
@@ -434,7 +387,6 @@ export default function App() {
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>My Teacher Profile</Text>
-          
           <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 20 }}>
             {profilePicUrl ? (
               <img src={profilePicUrl} alt="Profile" style={{ width: 80, height: 80, borderRadius: 40, objectFit: 'cover', marginRight: 15 }} />
@@ -449,35 +401,11 @@ export default function App() {
             </View>
           </View>
 
-          <TextInput 
-            style={[styles.input, { height: 80 }]} 
-            placeholder="Write a short bio (e.g., '10 years experience in rock guitar...')" 
-            value={profileBio} 
-            onChangeText={setProfileBio} 
-            multiline 
-          />
-          <TextInput 
-            style={styles.input} 
-            placeholder="Social Link / Website URL (Optional)" 
-            value={profileSocial} 
-            onChangeText={setProfileSocial} 
-            autoCapitalize="none"
-          />
-          
+          <TextInput style={[styles.input, { height: 80 }]} placeholder="Write a short bio..." value={profileBio} onChangeText={setProfileBio} multiline />
+          <TextInput style={styles.input} placeholder="Social Link / Website URL" value={profileSocial} onChangeText={setProfileSocial} autoCapitalize="none" />
           <Text style={styles.label}>Update Profile Picture:</Text>
-          <input 
-            type="file" 
-            accept="image/*"
-            onChange={(e) => setProfilePicFile(e.target.files[0])}
-            style={styles.fileInput}
-          />
-          
-          <StyledButton 
-            title={savingProfile ? 'Saving...' : 'Save Profile'} 
-            onPress={saveTeacherProfile} 
-            color="#4f46e5" 
-            disabled={savingProfile}
-          />
+          <input type="file" accept="image/*" onChange={(e) => setProfilePicFile(e.target.files[0])} style={styles.fileInput} />
+          <StyledButton title={savingProfile ? 'Saving...' : 'Save Profile'} onPress={saveTeacherProfile} color="#4f46e5" disabled={savingProfile} />
         </View>
 
         <View style={styles.card}>
@@ -485,24 +413,11 @@ export default function App() {
           <TextInput style={styles.input} placeholder="Lesson Title" value={lessonTitle} onChangeText={setLessonTitle} />
           <TextInput style={styles.input} placeholder="Short Description" value={lessonDesc} onChangeText={setLessonDesc} />
           <TextInput style={[styles.input, { height: 60 }]} placeholder="Paste YouTube Link here (Optional)" value={lessonContent} onChangeText={setLessonContent} multiline />
-          
           <Text style={styles.label}>Or Upload a File (Image/PDF):</Text>
-          <input 
-            type="file" 
-            accept="image/*,application/pdf"
-            onChange={(e) => setSelectedFile(e.target.files[0])}
-            style={styles.fileInput}
-          />
+          <input type="file" accept="image/*,application/pdf" onChange={(e) => setSelectedFile(e.target.files[0])} style={styles.fileInput} />
           {selectedFile && <Text style={styles.fileName}>Selected: {selectedFile.name}</Text>}
-
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
-          
-          <StyledButton 
-            title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'Publish Lesson')} 
-            onPress={handleSaveLesson} 
-            color={editingLessonId ? '#f59e0b' : '#10b981'} 
-            disabled={uploading}
-          />
+          <StyledButton title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'Publish Lesson')} onPress={handleSaveLesson} color={editingLessonId ? '#f59e0b' : '#10b981'} disabled={uploading} />
           {editingLessonId ? (
             <TouchableOpacity onPress={cancelEdit} style={{ marginTop: 15, alignItems: 'center' }}>
               <Text style={{ color: '#64748b', fontSize: 14, fontWeight: '600' }}>Cancel Editing</Text>
@@ -525,9 +440,7 @@ export default function App() {
             </View>
           ))
         )}
-        {myLessons.length === 0 && !loadingMyLessons ? (
-          <Text style={styles.emptyText}>You haven't published any lessons yet.</Text>
-        ) : null}
+        {myLessons.length === 0 && !loadingMyLessons ? <Text style={styles.emptyText}>You haven't published any lessons yet.</Text> : null}
       </ScrollView>
     );
   }
@@ -539,9 +452,7 @@ export default function App() {
         <Text style={styles.dashboardTitle}>Student Dashboard</Text>
         <View style={{ width: 120 }}><StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" /></View>
       </View>
-
       <Text style={styles.sectionTitleOutside}>Available Lessons</Text>
-      
       {loadingLessons ? (
         <ActivityIndicator size="large" color="#4f46e5" style={{ marginTop: 20 }} />
       ) : (
@@ -554,7 +465,6 @@ export default function App() {
           
           return (
             <View key={lesson.id} style={styles.lessonCard}>
-              
               <View style={styles.teacherHeader}>
                 {teacher.profilePic ? (
                   <img src={teacher.profilePic} alt="Teacher" style={styles.teacherAvatar} />
@@ -567,33 +477,19 @@ export default function App() {
                   <Text style={styles.teacherName}>Taught by {teacherName}</Text>
                   {teacher.bio ? <Text style={styles.teacherBio}>"{teacher.bio}"</Text> : null}
                   {teacher.social ? (
-                    <a href={teacher.social} target="_blank" rel="noopener noreferrer" style={styles.teacherLink}>
-                      🔗 Visit Teacher's Site
-                    </a>
+                    <a href={teacher.social} target="_blank" rel="noopener noreferrer" style={styles.teacherLink}>🔗 Visit Teacher's Site</a>
                   ) : null}
                 </View>
               </View>
 
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
-              
-              {videoId ? (
-                <iframe width="100%" height="220" src={`https://www.youtube.com/embed/${videoId}`} title={lesson.title} frameBorder="0" allowFullScreen style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
-              ) : null}
-
-              {lesson.fileType && lesson.fileType.startsWith('image/') ? (
-                <img src={lesson.fileUrl} alt={lesson.title} style={{ width: '100%', borderRadius: 8, marginTop: 15, marginBottom: 15 }} />
-              ) : null}
-
+              {videoId ? <iframe width="100%" height="220" src={`https://www.youtube.com/embed/${videoId}`} title={lesson.title} frameBorder="0" allowFullScreen style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }} /> : null}
+              {lesson.fileType && lesson.fileType.startsWith('image/') ? <img src={lesson.fileUrl} alt={lesson.title} style={{ width: '100%', borderRadius: 8, marginTop: 15, marginBottom: 15 }} /> : null}
               {lesson.fileType === 'application/pdf' && lesson.fileUrl ? (
-                <a href={lesson.fileUrl} target="_blank" rel="noopener noreferrer" style={styles.pdfButton}>
-                  📄 View / Download PDF
-                </a>
+                <a href={lesson.fileUrl} target="_blank" rel="noopener noreferrer" style={styles.pdfButton}>📄 View / Download PDF</a>
               ) : null}
-
-              {!videoId && !lesson.fileUrl && lesson.content ? (
-                <Text style={styles.lessonContent}>Content: {lesson.content}</Text>
-              ) : null}
+              {!videoId && !lesson.fileUrl && lesson.content ? <Text style={styles.lessonContent}>Content: {lesson.content}</Text> : null}
 
               <StyledButton title={isCompleted ? "Completed ✓" : "Mark as Complete"} onPress={() => toggleComplete(lesson.id)} color={isCompleted ? "#10b981" : "#4f46e5"} />
 
@@ -616,10 +512,7 @@ export default function App() {
           );
         })
       )}
-
-      {lessons.length === 0 && !loadingLessons ? (
-        <Text style={styles.emptyText}>No lessons available yet.</Text>
-      ) : null}
+      {lessons.length === 0 && !loadingLessons ? <Text style={styles.emptyText}>No lessons available yet.</Text> : null}
     </ScrollView>
   );
 }
@@ -645,11 +538,6 @@ const styles = StyleSheet.create({
   input: { width: '100%', height: 52, backgroundColor: '#f8fafc', borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, paddingHorizontal: 16, marginBottom: 16, fontSize: 16, color: '#0f172a' },
   button: { width: '100%', height: 52, borderRadius: 10, justifyContent: 'center', alignItems: 'center', marginTop: 10, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 2 },
   buttonText: { fontSize: 16, fontWeight: 'bold', color: '#ffffff' },
-  roleContainer: { flexDirection: 'row', width: '100%', justifyContent: 'space-between', marginBottom: 24 },
-  roleButton: { flex: 1, paddingVertical: 14, borderWidth: 1, borderColor: '#e2e8f0', borderRadius: 10, alignItems: 'center', marginHorizontal: 6, backgroundColor: '#f8fafc' },
-  roleButtonActive: { backgroundColor: '#4f46e5', borderColor: '#4f46e5', shadowColor: '#4f46e5', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.2, shadowRadius: 4, elevation: 4 },
-  roleText: { fontSize: 16, fontWeight: '600', color: '#64748b' },
-  roleTextActive: { color: '#ffffff' },
   linkContainer: { marginTop: 24, alignItems: 'center' },
   linkText: { color: '#4f46e5', fontSize: 15, fontWeight: '600' },
   actionRow: { flexDirection: 'row', marginTop: 15 },
