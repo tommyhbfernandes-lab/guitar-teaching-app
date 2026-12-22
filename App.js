@@ -65,30 +65,33 @@ export default function App() {
   const [commentInputs, setCommentInputs] = useState({}); 
   const [teacherDataMap, setTeacherDataMap] = useState({});
 
-  // --- AUTH STATE LISTENER (Handles Login Persistence & Email Verification) ---
+  // --- AUTH STATE LISTENER (Login persistence + email verification + self-healing) ---
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
         // SECURITY CHECK: Email Verification
         if (!user.emailVerified) {
+          // Auto-send the link so an unverified (e.g. legacy admin) account is never locked out
+          try { await sendEmailVerification(user); } catch (e) { /* ignore spam/rate-limit */ }
           await signOut(auth);
-          setStatus('Please verify your email address before logging in.');
+          setStatus('Your email is not verified yet. We sent a verification link to your inbox — click it, then log in again.');
           setLoading(false);
           return;
         }
 
         setCurrentUserId(user.uid);
         setEmail(user.email);
-        
+
         const docRef = doc(db, 'users', user.uid);
         const docSnap = await getDoc(docRef);
-        
+
         if (docSnap.exists()) {
           const userData = docSnap.data();
           setProfileBio(userData.bio || '');
           setProfileSocial(userData.social || '');
           setProfilePicUrl(userData.profilePic || '');
-          
+          setStatus(''); // FIX: clear the stuck "Logging in..." text
+
           if (userData.role === 'teacher') {
             setView('teacher-dashboard');
             loadMyLessons(user.uid);
@@ -96,6 +99,12 @@ export default function App() {
             setView('student-dashboard');
             loadProgress(user.uid);
           }
+        } else {
+          // FIX: verified user with no profile doc -> create a default student so they aren't stuck
+          await setDoc(docRef, { email: user.email, role: 'student', createdAt: new Date().toISOString() });
+          setStatus('');
+          setView('student-dashboard');
+          loadProgress(user.uid);
         }
       } else {
         setView('login');
