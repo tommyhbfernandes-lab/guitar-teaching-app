@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { initializeApp } from 'firebase/app';
-import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword } from 'firebase/auth';
-import { getFirestore, doc, setDoc, getDoc, collection, addDoc, getDocs, deleteDoc, query, where, updateDoc } from 'firebase/firestore';
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, doc, setDoc, getDoc, collection, addDoc, getDocs, deleteDoc, query, where, updateDoc, onSnapshot, orderBy } from 'firebase/firestore';
 import { firebaseConfig } from './firebase';
 
 // 1. Connect to Firebase
@@ -39,6 +39,7 @@ export default function App() {
   const [role, setRole] = useState('student'); 
   const [status, setStatus] = useState('');
   const [currentUserId, setCurrentUserId] = useState('');
+  const [loading, setLoading] = useState(true); // NEW: For auth check
 
   // Lesson States
   const [lessonTitle, setLessonTitle] = useState('');
@@ -63,42 +64,95 @@ export default function App() {
   const [completedLessonIds, setCompletedLessonIds] = useState([]);
   const [comments, setComments] = useState([]);
   const [commentInputs, setCommentInputs] = useState({}); 
-  const [teacherDataMap, setTeacherDataMap] = useState({}); // Stores teacher profiles for students
+  const [teacherDataMap, setTeacherDataMap] = useState({});
 
+  // --- FIX #1: AUTO-LOGIN ON PAGE REFRESH ---
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        setCurrentUserId(user.uid);
+        setEmail(user.email);
+        
+        const docRef = doc(db, 'users', user.uid);
+        const docSnap = await getDoc(docRef);
+        
+        if (docSnap.exists()) {
+          const userData = docSnap.data();
+          setProfileBio(userData.bio || '');
+          setProfileSocial(userData.social || '');
+          setProfilePicUrl(userData.profilePic || '');
+          
+          if (userData.role === 'teacher') {
+            setView('teacher-dashboard');
+            loadMyLessons(user.uid);
+          } else {
+            setView('student-dashboard');
+            loadProgress(user.uid);
+          }
+        }
+      } else {
+        setView('login');
+        setCurrentUserId('');
+        setEmail('');
+      }
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  // --- FIX #2: REAL-TIME LESSONS LISTENER ---
+  useEffect(() => {
+    if (view === 'student-dashboard') {
+      setLoadingLessons(true);
+      const unsubscribe = onSnapshot(collection(db, 'lessons'), async (snapshot) => {
+        const lessonsList = [];
+        snapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
+        setLessons(lessonsList);
+
+        // Fetch teacher profiles for these lessons
+        const teacherIds = [...new Set(lessonsList.map(l => l.teacherId).filter(Boolean))];
+        const profiles = {};
+        
+        for (const tId of teacherIds) {
+          const tSnap = await getDoc(doc(db, 'users', tId));
+          if (tSnap.exists()) {
+            profiles[tId] = tSnap.data();
+          }
+        }
+        setTeacherDataMap(profiles);
+        setLoadingLessons(false);
+      });
+
+      return () => unsubscribe();
+    }
+  }, [view]);
+
+  // --- FIX #2: REAL-TIME COMMENTS LISTENER ---
+  useEffect(() => {
+    if (view === 'student-dashboard') {
+      const unsubscribe = onSnapshot(
+        query(collection(db, 'comments'), orderBy('createdAt', 'desc')),
+        (snapshot) => {
+          const commentsList = [];
+          snapshot.forEach((doc) => commentsList.push({ id: doc.id, ...doc.data() }));
+          setComments(commentsList);
+        }
+      );
+
+      return () => unsubscribe();
+    }
+  }, [view]);
+
+  // --- MODIFIED: Just authenticates, onAuthStateChanged handles routing ---
   const handleLogin = async () => {
     setStatus('Logging in...');
     try {
-      const userCredential = await signInWithEmailAndPassword(auth, email, password);
-      const user = userCredential.user;
-      setCurrentUserId(user.uid);
-
-      const docRef = doc(db, 'users', user.uid);
-      const docSnap = await getDoc(docRef);
-
-      if (docSnap.exists()) {
-        const userData = docSnap.data();
-        const userRole = userData.role;
-        setStatus('');
-        
-        // Load profile data if available
-        setProfileBio(userData.bio || '');
-        setProfileSocial(userData.social || '');
-        setProfilePicUrl(userData.profilePic || '');
-
-        if (userRole === 'teacher') {
-          setView('teacher-dashboard');
-          loadMyLessons(user.uid); 
-        } else {
-          setView('student-dashboard');
-          loadLessons(); 
-          loadProgress(user.uid);
-          loadComments(); 
-        }
-      } else {
-        setStatus('Error: User role not found.');
-      }
+      await signInWithEmailAndPassword(auth, email, password);
+      // onAuthStateChanged will handle the rest
     } catch (error) {
       setStatus('Invalid email or password.');
+      setLoading(false);
     }
   };
 
@@ -121,13 +175,11 @@ export default function App() {
     }
   };
 
-  // --- TEACHER PROFILE LOGIC ---
   const saveTeacherProfile = async () => {
     setSavingProfile(true);
     try {
       let finalPicUrl = profilePicUrl;
       
-      // Upload new picture if selected
       if (profilePicFile) {
         finalPicUrl = await uploadToCloudinary(profilePicFile);
       }
@@ -255,33 +307,6 @@ export default function App() {
     }
   };
 
-  // --- STUDENT LOGIC ---
-  const loadLessons = async () => {
-    setLoadingLessons(true);
-    try {
-      const querySnapshot = await getDocs(collection(db, 'lessons'));
-      const lessonsList = [];
-      querySnapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
-      setLessons(lessonsList);
-
-      // Fetch teacher profiles for these lessons
-      const teacherIds = [...new Set(lessonsList.map(l => l.teacherId).filter(Boolean))];
-      const profiles = {};
-      
-      for (const tId of teacherIds) {
-        const tSnap = await getDoc(doc(db, 'users', tId));
-        if (tSnap.exists()) {
-          profiles[tId] = tSnap.data();
-        }
-      }
-      setTeacherDataMap(profiles);
-    } catch (error) {
-      console.error("Error fetching lessons: ", error);
-    } finally {
-      setLoadingLessons(false);
-    }
-  };
-
   const loadProgress = async (userId) => {
     try {
       const q = query(collection(db, 'progress'), where('userId', '==', userId));
@@ -312,19 +337,6 @@ export default function App() {
     }
   };
 
-  const loadComments = async () => {
-    try {
-      const q = query(collection(db, 'comments'));
-      const querySnapshot = await getDocs(q);
-      const commentsList = [];
-      querySnapshot.forEach((doc) => commentsList.push({ id: doc.id, ...doc.data() }));
-      commentsList.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-      setComments(commentsList);
-    } catch (error) {
-      console.error("Error fetching comments: ", error);
-    }
-  };
-
   const postComment = async (lessonId) => {
     const text = commentInputs[lessonId];
     if (!text || text.trim() === '') return;
@@ -333,14 +345,15 @@ export default function App() {
         lessonId: lessonId, userId: currentUserId, userEmail: email, text: text, createdAt: new Date().toISOString()
       });
       setCommentInputs(prev => ({ ...prev, [lessonId]: '' }));
-      loadComments();
+      // onSnapshot listener will auto-update comments
     } catch (error) {
       window.alert('Error posting comment.');
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     cancelEdit();
+    await auth.signOut();
     setView('login'); 
     setStatus(''); 
     setEmail(''); 
@@ -352,6 +365,16 @@ export default function App() {
     setCurrentUserId('');
     setTeacherDataMap({});
   };
+
+  // --- LOADING SCREEN (while auth check happens) ---
+  if (loading) {
+    return (
+      <View style={[styles.screen, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator size="large" color="#4f46e5" />
+        <Text style={{ marginTop: 20, fontSize: 16, color: '#64748b' }}>Loading...</Text>
+      </View>
+    );
+  }
 
   // --- LOGIN SCREEN ---
   if (view === 'login') {
@@ -409,7 +432,6 @@ export default function App() {
           <View style={{ width: 120 }}><StyledButton title="Log Out" onPress={handleLogout} color="#ef4444" /></View>
         </View>
 
-        {/* --- NEW: TEACHER PROFILE SECTION --- */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>My Teacher Profile</Text>
           
@@ -458,7 +480,6 @@ export default function App() {
           />
         </View>
 
-        {/* --- LESSON CREATION --- */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>{editingLessonId ? 'Edit Lesson' : 'Create New Lesson'}</Text>
           <TextInput style={styles.input} placeholder="Lesson Title" value={lessonTitle} onChangeText={setLessonTitle} />
@@ -534,7 +555,6 @@ export default function App() {
           return (
             <View key={lesson.id} style={styles.lessonCard}>
               
-              {/* --- NEW: TEACHER PROFILE DISPLAY --- */}
               <View style={styles.teacherHeader}>
                 {teacher.profilePic ? (
                   <img src={teacher.profilePic} alt="Teacher" style={styles.teacherAvatar} />
@@ -553,7 +573,6 @@ export default function App() {
                   ) : null}
                 </View>
               </View>
-              {/* ----------------------------------- */}
 
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
@@ -646,8 +665,6 @@ const styles = StyleSheet.create({
   fileInput: { width: '100%', marginBottom: 15, padding: 10, backgroundColor: '#f8fafc', borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0' },
   fileName: { fontSize: 12, color: '#4f46e5', marginBottom: 15, fontWeight: '600' },
   pdfButton: { display: 'block', textAlign: 'center', margin: '15px 0', padding: '12px', backgroundColor: '#4f46e5', color: '#ffffff', borderRadius: 8, fontWeight: '700', textDecoration: 'none' },
-  
-  // NEW: Teacher Profile Styles
   teacherHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 15, paddingBottom: 15, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
   teacherAvatar: { width: 50, height: 50, borderRadius: 25, objectFit: 'cover' },
   teacherAvatarPlaceholder: { width: 50, height: 50, borderRadius: 25, backgroundColor: '#4f46e5', justifyContent: 'center', alignItems: 'center' },
