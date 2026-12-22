@@ -128,13 +128,19 @@ export default function App() {
   };
 
   // FIXED: Cloudinary Upload Function (No duplicates!)
-  const uploadToCloudinary = async (file) => {
+    const uploadToCloudinary = async (file) => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('upload_preset', UPLOAD_PRESET);
-    formData.append('resource_type', 'auto');
 
-    const uploadUrl = `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/auto/upload`;
+    // 1. Check if it's a PDF
+    const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+    
+    // 2. If it's a PDF, send to 'raw'. If it's an image, send to 'image'.
+    const resourceType = isPdf ? 'raw' : 'image';
+
+    const uploadUrl = `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/${resourceType}/upload`;
+
     const res = await fetch(uploadUrl, {
       method: 'POST',
       body: formData,
