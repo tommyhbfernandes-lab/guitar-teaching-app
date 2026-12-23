@@ -259,7 +259,7 @@ export default function App() {
           body: lessonTitle,
         }));
 
-        const response = await fetch('https://exp.host/--/api/v2/push/send', {
+        const response = await fetch('/.netlify/functions/send-push', {
           method: 'POST',
           headers: {
             Accept: 'application/json',
