@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "205312461374",
+    "project_id": "guitar-teaching-app",
+    "storage_bucket": "guitar-teaching-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:205312461374:android:4f963d948d5282c1295f6f",
+        "android_client_info": {
+          "package_name": "com.tommyfernandeslab.GuitarApp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAYWM01WDuNeszCo_dn_UtK2AktZrJ387Q"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

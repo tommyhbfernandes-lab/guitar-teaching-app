@@ -1,82 +1,19 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, ActivityIndicator, Alert, Image, Linking, Platform } from 'react-native';
-import { WebView } from 'react-native-webview';
-import * as ImagePicker from 'expo-image-picker';
-import * as DocumentPicker from 'expo-document-picker';
-import * as Notifications from 'expo-notifications';
+import React, { useState, useEffect } from 'react';
+import { StyleSheet, Text, View, TextInput, TouchableOpacity, ScrollView, ActivityIndicator } from 'react-native';
 import { initializeApp } from 'firebase/app';
-import { initializeAuth, getAuth, getReactNativePersistence, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, sendEmailVerification, signOut } from 'firebase/auth';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, sendEmailVerification, signOut } from 'firebase/auth';
 import { getFirestore, doc, setDoc, getDoc, collection, addDoc, getDocs, deleteDoc, query, where, updateDoc, onSnapshot, orderBy } from 'firebase/firestore';
 import { firebaseConfig } from './firebase';
 
 // 1. Connect to Firebase
 const app = initializeApp(firebaseConfig);
-
-// 2. Initialize Auth with persistent storage (so login survives app restarts)
-let auth;
-try {
-  auth = initializeAuth(app, {
-    persistence: getReactNativePersistence(AsyncStorage)
-  });
-} catch (e) {
-  auth = getAuth(app);
-}
-
+const auth = getAuth(app);
 const db = getFirestore(app);
 
 // --- CLOUDINARY CONFIGURATION ---
 const CLOUD_NAME = 'sahu1fsb'; 
 const UPLOAD_PRESET = 'guitar_app_unsigned'; 
 // --------------------------------
-
-// --- PUSH NOTIFICATION SETUP ---
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-  }),
-});
-
-async function ensureAndroidChannel() {
-  if (Platform.OS === 'android') {
-    try {
-      await Notifications.setNotificationChannelAsync('default', {
-        name: 'Guitar lessons',
-        importance: Notifications.AndroidImportance.HIGH,
-        vibrationPattern: [0, 250, 250, 250],
-      });
-    } catch (e) {
-      // Expo Go's sandbox throws an NPE here; harmless. Real builds create it fine.
-      console.warn('Notification channel setup skipped (Expo Go):', e.message);
-    }
-  }
-}
-
-async function sendPushNotification(tokens, title, body) {
-  const messages = tokens.map(token => ({
-    to: token,
-    sound: 'default',
-    title,
-    body,
-    data: { data: 'goes here' },
-  }));
-
-  const response = await fetch('https://exp.host/--/api/v2/push/send', {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Accept-encoding': 'gzip, deflate',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(messages),
-  });
-  const result = await response.json();
-  console.log('Push response:', result);
-  return result;
-}
 
 const getYouTubeId = (url) => {
   const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
@@ -128,30 +65,32 @@ export default function App() {
   const [commentInputs, setCommentInputs] = useState({}); 
   const [teacherDataMap, setTeacherDataMap] = useState({});
 
-  // --- AUTH STATE LISTENER ---
+  // --- AUTH STATE LISTENER (Login persistence + email verification + self-healing) ---
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
+        // SECURITY CHECK: Email Verification
         if (!user.emailVerified) {
-          try { await sendEmailVerification(user); } catch (e) {}
+          // Auto-send the link so an unverified (e.g. legacy admin) account is never locked out
+          try { await sendEmailVerification(user); } catch (e) { /* ignore spam/rate-limit */ }
           await signOut(auth);
-          Alert.alert('Email Not Verified', 'We sent a verification link to your inbox. Please click it and log in again.');
+          setStatus('Your email is not verified yet. We sent a verification link to your inbox — click it, then log in again.');
           setLoading(false);
           return;
         }
 
         setCurrentUserId(user.uid);
         setEmail(user.email);
-        
+
         const docRef = doc(db, 'users', user.uid);
         const docSnap = await getDoc(docRef);
-        
+
         if (docSnap.exists()) {
           const userData = docSnap.data();
           setProfileBio(userData.bio || '');
           setProfileSocial(userData.social || '');
           setProfilePicUrl(userData.profilePic || '');
-          setStatus('');
+          setStatus(''); // FIX: clear the stuck "Logging in..." text
 
           if (userData.role === 'teacher') {
             setView('teacher-dashboard');
@@ -161,6 +100,7 @@ export default function App() {
             loadProgress(user.uid);
           }
         } else {
+          // FIX: verified user with no profile doc -> create a default student so they aren't stuck
           await setDoc(docRef, { email: user.email, role: 'student', createdAt: new Date().toISOString() });
           setStatus('');
           setView('student-dashboard');
@@ -173,33 +113,11 @@ export default function App() {
       }
       setLoading(false);
     });
+
     return () => unsubscribe();
   }, []);
 
-  // --- PUSH NOTIFICATION REGISTRATION (Students only) ---
-  const registerForPushNotifications = async () => {
-    try {
-      const { status } = await Notifications.requestPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Notifications off', 'Please allow notifications in your phone settings.');
-        return;
-      }
-      await ensureAndroidChannel();
-      const token = (await Notifications.getExpoPushTokenAsync()).data;
-      await updateDoc(doc(db, 'users', currentUserId), { pushToken: token });
-      console.log('Push token saved:', token);
-    } catch (e) {
-      Alert.alert('Push setup error', e.message);
-    }
-  };
-
-  useEffect(() => {
-    if (view === 'student-dashboard' && currentUserId) {
-      registerForPushNotifications();
-    }
-  }, [view, currentUserId]);
-
-  // --- REAL-TIME LISTENERS ---
+  // --- REAL-TIME LESSONS LISTENER ---
   useEffect(() => {
     if (view === 'student-dashboard') {
       setLoadingLessons(true);
@@ -210,6 +128,7 @@ export default function App() {
 
         const teacherIds = [...new Set(lessonsList.map(l => l.teacherId).filter(Boolean))];
         const profiles = {};
+        
         for (const tId of teacherIds) {
           const tSnap = await getDoc(doc(db, 'users', tId));
           if (tSnap.exists()) profiles[tId] = tSnap.data();
@@ -217,10 +136,12 @@ export default function App() {
         setTeacherDataMap(profiles);
         setLoadingLessons(false);
       });
+
       return () => unsubscribe();
     }
   }, [view]);
 
+  // --- REAL-TIME COMMENTS LISTENER ---
   useEffect(() => {
     if (view === 'student-dashboard') {
       const unsubscribe = onSnapshot(
@@ -240,79 +161,35 @@ export default function App() {
     try {
       await signInWithEmailAndPassword(auth, email, password);
     } catch (error) {
-      Alert.alert('Login Failed', 'Invalid email or password.');
-      setStatus('');
+      setStatus('Invalid email or password.');
       setLoading(false);
     }
   };
 
+  // --- SECURE REGISTRATION (Sends Verification Email) ---
   const handleRegister = async () => {
     setStatus('Creating account...');
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
+
+      // 1. Send Verification Email
       await sendEmailVerification(user);
+
+      // 2. Save User to Database (Default role is ALWAYS 'student')
       await setDoc(doc(db, 'users', user.uid), {
-        email: email, role: 'student', createdAt: new Date().toISOString()
+        email: email,
+        role: 'student', // <--- SECURITY: No one can register as a teacher directly
+        createdAt: new Date().toISOString()
       });
+
+      // 3. Log them out so they must verify email first
       await signOut(auth);
-      Alert.alert('Success', 'Account created! Check your email to verify, then log in.');
-      setStatus('');
+      setStatus('Account created! Check your email to verify your account, then log in.');
       setView('login'); 
     } catch (error) {
-      Alert.alert('Error', error.message);
-      setStatus('');
+      setStatus('Error: ' + error.message);
     }
-  };
-
-  // --- NATIVE FILE PICKERS ---
-  const pickProfileImage = async () => {
-    let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 1,
-    });
-    if (!result.canceled) {
-      setProfilePicFile({
-        uri: result.assets[0].uri,
-        name: 'profile.jpg',
-        type: 'image/jpeg'
-      });
-      Alert.alert('Image Selected', 'Click Save Profile to upload.');
-    }
-  };
-
-  const pickLessonFile = async () => {
-    Alert.alert(
-      "Upload File",
-      "Choose file type",
-      [
-        {
-          text: "Image",
-          onPress: async () => {
-            let result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images });
-            if (!result.canceled) {
-              setSelectedFile({ uri: result.assets[0].uri, name: 'lesson_image.jpg', type: 'image/jpeg' });
-            }
-          }
-        },
-        {
-          text: "PDF",
-          onPress: async () => {
-            let result = await DocumentPicker.getDocumentAsync({ type: 'application/pdf' });
-            if (!result.canceled) {
-              setSelectedFile({ 
-                uri: result.assets[0].uri, 
-                name: result.assets[0].name, 
-                type: result.assets[0].mimeType || 'application/pdf' 
-              });
-            }
-          }
-        },
-        { text: "Cancel", style: "cancel" }
-      ]
-    );
   };
 
   const saveTeacherProfile = async () => {
@@ -327,9 +204,9 @@ export default function App() {
 
       setProfilePicUrl(finalPicUrl);
       setProfilePicFile(null);
-      Alert.alert('Success', 'Profile updated successfully!');
+      window.alert('Profile updated successfully!');
     } catch (error) {
-      Alert.alert('Error', error.message);
+      window.alert('Error saving profile: ' + error.message);
     } finally {
       setSavingProfile(false);
     }
@@ -337,14 +214,10 @@ export default function App() {
 
   const uploadToCloudinary = async (file) => {
     const formData = new FormData();
-    formData.append('file', {
-      uri: file.uri,
-      type: file.type,
-      name: file.name
-    });
+    formData.append('file', file);
     formData.append('upload_preset', UPLOAD_PRESET);
 
-    const isPdf = file.type === 'application/pdf' || file.name.endsWith('.pdf');
+    const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
     const resourceType = isPdf ? 'raw' : 'image';
     const uploadUrl = `https://api.cloudinary.com/v1_1/${CLOUD_NAME}/${resourceType}/upload`;
 
@@ -360,6 +233,7 @@ export default function App() {
     setLessonContent(lesson.content);
     setEditingLessonId(lesson.id);
     setSelectedFile(null); 
+    window.scrollTo(0, 0);
   };
 
   const cancelEdit = () => {
@@ -367,7 +241,7 @@ export default function App() {
     setEditingLessonId(null); setSelectedFile(null);
   };
 
-  // --- PUSH: Notify all students when a new lesson is published ---
+  // --- PUSH: Send notification to all students with a pushToken ---
   const notifyStudents = async (lessonTitle) => {
     try {
       const snap = await getDocs(collection(db, 'users'));
@@ -376,8 +250,26 @@ export default function App() {
         const d = doc.data();
         if (d.role === 'student' && d.pushToken) tokens.push(d.pushToken);
       });
+      
       if (tokens.length > 0) {
-        await sendPushNotification(tokens, '🎸 New Lesson!', lessonTitle);
+        const messages = tokens.map(token => ({
+          to: token,
+          sound: 'default',
+          title: '🎸 New Lesson!',
+          body: lessonTitle,
+        }));
+
+        const response = await fetch('https://exp.host/--/api/v2/push/send', {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Accept-encoding': 'gzip, deflate',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(messages),
+        });
+        const result = await response.json();
+        console.log('Push response:', result);
       }
     } catch (e) {
       console.error('Failed to notify students:', e);
@@ -385,14 +277,11 @@ export default function App() {
   };
 
   const handleSaveLesson = async () => {
-    if (!lessonTitle || !lessonDesc) { Alert.alert('Error', 'Please enter a title and description.'); return; }
+    if (!lessonTitle || !lessonDesc) { window.alert('Please enter a title and description.'); return; }
     setUploading(true); setStatus('Saving...');
     try {
       let fileUrl = null; let fileType = null;
-      if (selectedFile) { 
-        fileUrl = await uploadToCloudinary(selectedFile); 
-        fileType = selectedFile.type; 
-      }
+      if (selectedFile) { fileUrl = await uploadToCloudinary(selectedFile); fileType = selectedFile.type; }
 
       const lessonData = {
         title: lessonTitle, description: lessonDesc, content: lessonContent, 
@@ -401,16 +290,17 @@ export default function App() {
 
       if (editingLessonId) {
         await updateDoc(doc(db, 'lessons', editingLessonId), lessonData);
-        Alert.alert('Success', 'Lesson updated!');
+        window.alert('Lesson updated successfully!');
       } else {
         lessonData.teacherId = auth.currentUser.uid;
         lessonData.createdAt = new Date().toISOString();
         await addDoc(collection(db, 'lessons'), lessonData);
-        Alert.alert('Success', 'Lesson published!');
+        window.alert('Lesson published successfully!');
+        // 🔔 Notify all students about the new lesson
         await notifyStudents(lessonTitle);
       }
       cancelEdit(); setStatus(''); loadMyLessons(auth.currentUser.uid);
-    } catch (error) { Alert.alert('Error', error.message); }
+    } catch (error) { setStatus('Error saving lesson: ' + error.message); }
     finally { setUploading(false); }
   };
 
@@ -422,27 +312,16 @@ export default function App() {
       const lessonsList = [];
       querySnapshot.forEach((doc) => lessonsList.push({ id: doc.id, ...doc.data() }));
       setMyLessons(lessonsList);
-    } catch (error) { console.error(error); }
+    } catch (error) { console.error("Error fetching my lessons: ", error); }
     finally { setLoadingMyLessons(false); }
   };
 
   const handleDeleteLesson = async (lessonId) => {
     if (editingLessonId === lessonId) cancelEdit();
-    Alert.alert(
-      "Delete Lesson",
-      "Are you sure?",
-      [
-        { text: "Cancel", style: "cancel" },
-        { 
-          text: "Delete", 
-          style: "destructive",
-          onPress: async () => {
-            try { await deleteDoc(doc(db, 'lessons', lessonId)); loadMyLessons(auth.currentUser.uid); } 
-            catch (error) { Alert.alert('Error', 'Failed to delete.'); }
-          }
-        }
-      ]
-    );
+    if (window.confirm("Are you sure you want to delete this lesson?")) {
+      try { await deleteDoc(doc(db, 'lessons', lessonId)); loadMyLessons(auth.currentUser.uid); } 
+      catch (error) { window.alert('Error deleting lesson.'); }
+    }
   };
 
   const loadProgress = async (userId) => {
@@ -452,7 +331,7 @@ export default function App() {
       const completedIds = [];
       querySnapshot.forEach((doc) => completedIds.push(doc.data().lessonId));
       setCompletedLessonIds(completedIds);
-    } catch (error) { console.error(error); }
+    } catch (error) { console.error("Error fetching progress: ", error); }
   };
 
   const toggleComplete = async (lessonId) => {
@@ -468,7 +347,7 @@ export default function App() {
         });
         setCompletedLessonIds(prev => [...prev, lessonId]);
       }
-    } catch (error) { Alert.alert('Error', 'Failed to update progress.'); }
+    } catch (error) { window.alert('Error updating progress.'); }
   };
 
   const postComment = async (lessonId) => {
@@ -479,7 +358,7 @@ export default function App() {
         lessonId: lessonId, userId: currentUserId, userEmail: email, text: text, createdAt: new Date().toISOString()
       });
       setCommentInputs(prev => ({ ...prev, [lessonId]: '' }));
-    } catch (error) { Alert.alert('Error', 'Failed to post comment.'); }
+    } catch (error) { window.alert('Error posting comment.'); }
   };
 
   const handleLogout = async () => {
@@ -518,7 +397,7 @@ export default function App() {
     );
   }
 
-  // --- REGISTER SCREEN ---
+  // --- REGISTER SCREEN (NO TEACHER TOGGLE) ---
   if (view === 'register') {
     return (
       <ScrollView style={styles.screen} contentContainerStyle={styles.centerContent}>
@@ -527,9 +406,12 @@ export default function App() {
           <Text style={styles.headerSubtitle}>Join the guitar community</Text>
           <TextInput style={styles.input} placeholder="Email Address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" />
           <TextInput style={styles.input} placeholder="Password (min 6 chars)" value={password} onChangeText={setPassword} secureTextEntry />
+          
           <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginBottom: 20 }}>
-            Note: All new accounts are created as Students. Contact an admin to become a Teacher.
+            Note: All new accounts are created as Students. 
+            Contact an admin to become a Teacher.
           </Text>
+
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
           <StyledButton title="Create Account" onPress={handleRegister} color="#10b981" />
           <TouchableOpacity onPress={() => { setView('login'); setStatus(''); }} style={styles.linkContainer}>
@@ -553,7 +435,7 @@ export default function App() {
           <Text style={styles.sectionTitle}>My Teacher Profile</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 20 }}>
             {profilePicUrl ? (
-              <Image source={{ uri: profilePicUrl }} style={{ width: 80, height: 80, borderRadius: 40, marginRight: 15 }} />
+              <img src={profilePicUrl} alt="Profile" style={{ width: 80, height: 80, borderRadius: 40, objectFit: 'cover', marginRight: 15 }} />
             ) : (
               <View style={{ width: 80, height: 80, borderRadius: 40, backgroundColor: '#e2e8f0', marginRight: 15, justifyContent: 'center', alignItems: 'center' }}>
                 <Text style={{ color: '#64748b', fontSize: 24 }}>?</Text>
@@ -567,11 +449,8 @@ export default function App() {
 
           <TextInput style={[styles.input, { height: 80 }]} placeholder="Write a short bio..." value={profileBio} onChangeText={setProfileBio} multiline />
           <TextInput style={styles.input} placeholder="Social Link / Website URL" value={profileSocial} onChangeText={setProfileSocial} autoCapitalize="none" />
-          
           <Text style={styles.label}>Update Profile Picture:</Text>
-          <StyledButton title="Choose Image" onPress={pickProfileImage} color="#64748b" />
-          {profilePicFile && <Text style={styles.fileName}>Image selected! Click save to upload.</Text>}
-          
+          <input type="file" accept="image/*" onChange={(e) => setProfilePicFile(e.target.files[0])} style={styles.fileInput} />
           <StyledButton title={savingProfile ? 'Saving...' : 'Save Profile'} onPress={saveTeacherProfile} color="#4f46e5" disabled={savingProfile} />
         </View>
 
@@ -580,11 +459,9 @@ export default function App() {
           <TextInput style={styles.input} placeholder="Lesson Title" value={lessonTitle} onChangeText={setLessonTitle} />
           <TextInput style={styles.input} placeholder="Short Description" value={lessonDesc} onChangeText={setLessonDesc} />
           <TextInput style={[styles.input, { height: 60 }]} placeholder="Paste YouTube Link here (Optional)" value={lessonContent} onChangeText={setLessonContent} multiline />
-          
-          <Text style={styles.label}>Or Upload a File:</Text>
-          <StyledButton title="Attach Image or PDF" onPress={pickLessonFile} color="#64748b" />
-          {selectedFile && <Text style={styles.fileName}>File selected: {selectedFile.name}</Text>}
-          
+          <Text style={styles.label}>Or Upload a File (Image/PDF):</Text>
+          <input type="file" accept="image/*,application/pdf" onChange={(e) => setSelectedFile(e.target.files[0])} style={styles.fileInput} />
+          {selectedFile && <Text style={styles.fileName}>Selected: {selectedFile.name}</Text>}
           {status ? <Text style={styles.statusText}>{status}</Text> : null}
           <StyledButton title={uploading ? 'Uploading...' : (editingLessonId ? 'Update Lesson' : 'Publish Lesson')} onPress={handleSaveLesson} color={editingLessonId ? '#f59e0b' : '#10b981'} disabled={uploading} />
           {editingLessonId ? (
@@ -636,7 +513,7 @@ export default function App() {
             <View key={lesson.id} style={styles.lessonCard}>
               <View style={styles.teacherHeader}>
                 {teacher.profilePic ? (
-                  <Image source={{ uri: teacher.profilePic }} style={styles.teacherAvatar} />
+                  <img src={teacher.profilePic} alt="Teacher" style={styles.teacherAvatar} />
                 ) : (
                   <View style={styles.teacherAvatarPlaceholder}>
                     <Text style={{ color: '#fff', fontWeight: 'bold' }}>{teacherName.charAt(0).toUpperCase()}</Text>
@@ -646,31 +523,18 @@ export default function App() {
                   <Text style={styles.teacherName}>Taught by {teacherName}</Text>
                   {teacher.bio ? <Text style={styles.teacherBio}>"{teacher.bio}"</Text> : null}
                   {teacher.social ? (
-                    <Text onPress={() => Linking.openURL(teacher.social)} style={styles.teacherLink}>🔗 Visit Teacher's Site</Text>
+                    <a href={teacher.social} target="_blank" rel="noopener noreferrer" style={styles.teacherLink}>🔗 Visit Teacher's Site</a>
                   ) : null}
                 </View>
               </View>
 
               <Text style={styles.lessonTitle}>{lesson.title}</Text>
               <Text style={styles.lessonDesc}>{lesson.description}</Text>
-              
-              {videoId ? (
-                <WebView
-                  source={{ uri: `https://www.youtube.com/embed/${videoId}` }}
-                  style={{ width: '100%', height: 220, borderRadius: 8, marginTop: 15, marginBottom: 15, backgroundColor: '#000' }}
-                />
-              ) : null}
-
-              {lesson.fileType && lesson.fileType.startsWith('image/') ? (
-                <Image source={{ uri: lesson.fileUrl }} style={{ width: '100%', height: 200, borderRadius: 8, marginTop: 15, marginBottom: 15, resizeMode: 'cover' }} />
-              ) : null}
-
+              {videoId ? <iframe width="100%" height="220" src={`https://www.youtube.com/embed/${videoId}`} title={lesson.title} frameBorder="0" allowFullScreen style={{ borderRadius: 8, marginTop: 15, marginBottom: 15 }} /> : null}
+              {lesson.fileType && lesson.fileType.startsWith('image/') ? <img src={lesson.fileUrl} alt={lesson.title} style={{ width: '100%', borderRadius: 8, marginTop: 15, marginBottom: 15 }} /> : null}
               {lesson.fileType === 'application/pdf' && lesson.fileUrl ? (
-                <TouchableOpacity onPress={() => Linking.openURL(lesson.fileUrl)} style={styles.pdfButton}>
-                  <Text style={{ color: '#fff', fontWeight: '700' }}>📄 View / Download PDF</Text>
-                </TouchableOpacity>
+                <a href={lesson.fileUrl} target="_blank" rel="noopener noreferrer" style={styles.pdfButton}>📄 View / Download PDF</a>
               ) : null}
-
               {!videoId && !lesson.fileUrl && lesson.content ? <Text style={styles.lessonContent}>Content: {lesson.content}</Text> : null}
 
               <StyledButton title={isCompleted ? "Completed ✓" : "Mark as Complete"} onPress={() => toggleComplete(lesson.id)} color={isCompleted ? "#10b981" : "#4f46e5"} />
@@ -734,11 +598,11 @@ const styles = StyleSheet.create({
   smallPostButtonText: { color: '#ffffff', fontSize: 14, fontWeight: '600' },
   fileInput: { width: '100%', marginBottom: 15, padding: 10, backgroundColor: '#f8fafc', borderRadius: 8, borderWidth: 1, borderColor: '#e2e8f0' },
   fileName: { fontSize: 12, color: '#4f46e5', marginBottom: 15, fontWeight: '600' },
-  pdfButton: { display: 'flex', textAlign: 'center', marginVertical: 15, padding: 12, backgroundColor: '#4f46e5', borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  pdfButton: { display: 'block', textAlign: 'center', margin: '15px 0', padding: '12px', backgroundColor: '#4f46e5', color: '#ffffff', borderRadius: 8, fontWeight: '700', textDecoration: 'none' },
   teacherHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 15, paddingBottom: 15, borderBottomWidth: 1, borderBottomColor: '#f1f5f9' },
-  teacherAvatar: { width: 50, height: 50, borderRadius: 25 },
+  teacherAvatar: { width: 50, height: 50, borderRadius: 25, objectFit: 'cover' },
   teacherAvatarPlaceholder: { width: 50, height: 50, borderRadius: 25, backgroundColor: '#4f46e5', justifyContent: 'center', alignItems: 'center' },
   teacherName: { fontSize: 14, fontWeight: 'bold', color: '#0f172a' },
   teacherBio: { fontSize: 12, color: '#64748b', fontStyle: 'italic', marginTop: 2 },
-  teacherLink: { fontSize: 12, color: '#4f46e5', fontWeight: '600', marginTop: 2 }
+  teacherLink: { fontSize: 12, color: '#4f46e5', fontWeight: '600', marginTop: 2, textDecoration: 'none' }
 });
