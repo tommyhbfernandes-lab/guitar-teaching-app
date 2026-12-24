@@ -65,14 +65,12 @@ export default function App() {
   const [commentInputs, setCommentInputs] = useState({}); 
   const [teacherDataMap, setTeacherDataMap] = useState({});
 
-  // --- AUTH STATE LISTENER (Login persistence + email verification + self-healing) ---
+  // --- AUTH STATE LISTENER ---
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
-        // SECURITY CHECK: Email Verification
         if (!user.emailVerified) {
-          // Auto-send the link so an unverified (e.g. legacy admin) account is never locked out
-          try { await sendEmailVerification(user); } catch (e) { /* ignore spam/rate-limit */ }
+          try { await sendEmailVerification(user); } catch (e) {}
           await signOut(auth);
           setStatus('Your email is not verified yet. We sent a verification link to your inbox — click it, then log in again.');
           setLoading(false);
@@ -90,7 +88,7 @@ export default function App() {
           setProfileBio(userData.bio || '');
           setProfileSocial(userData.social || '');
           setProfilePicUrl(userData.profilePic || '');
-          setStatus(''); // FIX: clear the stuck "Logging in..." text
+          setStatus('');
 
           if (userData.role === 'teacher') {
             setView('teacher-dashboard');
@@ -100,7 +98,6 @@ export default function App() {
             loadProgress(user.uid);
           }
         } else {
-          // FIX: verified user with no profile doc -> create a default student so they aren't stuck
           await setDoc(docRef, { email: user.email, role: 'student', createdAt: new Date().toISOString() });
           setStatus('');
           setView('student-dashboard');
@@ -166,24 +163,17 @@ export default function App() {
     }
   };
 
-  // --- SECURE REGISTRATION (Sends Verification Email) ---
   const handleRegister = async () => {
     setStatus('Creating account...');
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, email, password);
       const user = userCredential.user;
-
-      // 1. Send Verification Email
       await sendEmailVerification(user);
-
-      // 2. Save User to Database (Default role is ALWAYS 'student')
       await setDoc(doc(db, 'users', user.uid), {
         email: email,
-        role: 'student', // <--- SECURITY: No one can register as a teacher directly
+        role: 'student',
         createdAt: new Date().toISOString()
       });
-
-      // 3. Log them out so they must verify email first
       await signOut(auth);
       setStatus('Account created! Check your email to verify your account, then log in.');
       setView('login'); 
@@ -241,7 +231,7 @@ export default function App() {
     setEditingLessonId(null); setSelectedFile(null);
   };
 
-  // --- PUSH: Send notification to all students with a pushToken ---
+  // --- PUSH: Send notification to all students via Netlify Function ---
   const notifyStudents = async (lessonTitle) => {
     try {
       const snap = await getDocs(collection(db, 'users'));
@@ -397,7 +387,7 @@ export default function App() {
     );
   }
 
-  // --- REGISTER SCREEN (NO TEACHER TOGGLE) ---
+  // --- REGISTER SCREEN ---
   if (view === 'register') {
     return (
       <ScrollView style={styles.screen} contentContainerStyle={styles.centerContent}>
